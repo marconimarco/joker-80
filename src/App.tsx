@@ -12,7 +12,15 @@ import { TrialDisclaimerModal } from './components/TrialDisclaimerModal';
 import { FactoryTenant, QuantumCalculationMeta, UserAccount } from './types/quantum';
 import { AuthStorage } from './services/authStorage';
 import { PlantTelemetryScanner, AutoScanSummary } from './services/plantTelemetryScanner';
-import { TelemetryDataSource } from './services/plantTelemetryHistory';
+import { PlantTelemetryHistoryService, TelemetryDataSource } from './services/plantTelemetryHistory';
+import { auth, signInWithGoogle, signOutFirebase } from './firebase';
+import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
+import {
+  subscribeTelemetryRecords,
+  syncPlantOverrideToFirestore,
+  syncTelemetryBatchToFirestore,
+  syncUserProfileToFirestore,
+} from './services/firestoreSyncService';
 import { LayoutGrid, Bell, Sliders } from 'lucide-react';
 
 export default function App() {
@@ -71,6 +79,33 @@ export default function App() {
   const [selectedPythonCalc, setSelectedPythonCalc] = useState<QuantumCalculationMeta | null>(null);
 
   const [targetInspectCalcId, setTargetInspectCalcId] = useState<number | null>(null);
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(false);
+
+  // Track Firebase Auth readiness state
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, user => {
+      setFirebaseUser(user);
+      setIsFirebaseAuthReady(true);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Attach Firestore real-time synchronization ONLY when Firebase auth is ready and verified
+  useEffect(() => {
+    if (!isFirebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified) {
+      return;
+    }
+    syncUserProfileToFirestore(firebaseUser, activeTenant.id, activeTenant.azienda || 'Azienda').catch(() => {});
+    syncTelemetryBatchToFirestore(PlantTelemetryHistoryService.getHistoryRecords()).catch(() => {});
+
+    const unsub = subscribeTelemetryRecords(records => {
+      PlantTelemetryHistoryService.mergeRemoteRecords(records);
+    });
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [isFirebaseAuthReady, firebaseUser, activeTenant.id, activeTenant.azienda]);
 
   // Function to execute the auto-upload of plant data and run all 21 quantum calculations
   const runAutoTelemetryScan = useCallback(async (tenant: FactoryTenant, source: TelemetryDataSource = 'DAEMON_PYTHON_MTLS') => {
@@ -201,6 +236,7 @@ export default function App() {
 
   const handleLogout = () => {
     AuthStorage.logout();
+    signOutFirebase().catch(() => {});
     setCurrentUser(null);
     setIsTrialAccepted(false);
     try {
@@ -275,6 +311,12 @@ export default function App() {
         anomaliesCount={scanSummary && scanSummary.stabilimentoId === activeTenant.id ? scanSummary.anomalieTrovate : 0}
         isScanning={isScanning}
         onOpenCompanyPlantSelector={() => setIsCompanyPlantSelectorOpen(true)}
+        firebaseUserEmail={firebaseUser?.email || null}
+        onConnectFirestore={() => {
+          signInWithGoogle().catch(err => {
+            console.error('Errore collegamento Firestore:', err);
+          });
+        }}
       />
 
       {/* Main Content View */}
@@ -365,6 +407,11 @@ export default function App() {
           setImportedCsvInputs(inputsMap);
           try {
             localStorage.setItem(`joker_custom_telemetry_${activeTenant.id}`, JSON.stringify(inputsMap));
+            const rawMeta = localStorage.getItem(`joker_custom_telemetry_meta_${activeTenant.id}`);
+            const parsedMeta = rawMeta ? JSON.parse(rawMeta) : null;
+            const fileNames = Array.isArray(parsedMeta?.files) ? parsedMeta.files : [];
+            const sourceLabel = source === 'UPLOAD_CSV_TELEMETRIA' ? 'CSV Tipologia 2' : 'CSV Tipologia 1';
+            syncPlantOverrideToFirestore(activeTenant.id, sourceLabel, fileNames, inputsMap).catch(() => {});
           } catch {}
           runAutoTelemetryScan(activeTenant, source || 'UPLOAD_CSV_EVENTI');
         }}

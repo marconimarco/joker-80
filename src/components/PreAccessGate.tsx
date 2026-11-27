@@ -21,6 +21,7 @@ import {
 import { LegalTermsModal } from './LegalTermsModal';
 import { UserAccount } from '../types/quantum';
 import { AuthStorage } from '../services/authStorage';
+import { signInWithGoogle } from '../firebase';
 
 interface Props {
   onUnlock: () => void;
@@ -125,6 +126,22 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
         inputRef.current.focus();
         inputRef.current.select();
       }
+    }
+  };
+
+  const handleGoogleLogin = async () => {
+    setError(null);
+    try {
+      await signInWithGoogle();
+      const alreadyAccepted = sessionStorage.getItem('joker80_legal_accepted') === 'true';
+      if (alreadyAccepted) {
+        completeAccess();
+      } else {
+        setIsLegalViewOnly(false);
+        setShowLegalModal(true);
+      }
+    } catch (err: any) {
+      setError(err?.message ? `Accesso Google non completato: ${err.message}` : 'Accesso Google annullato o bloccato.');
     }
   };
 
@@ -490,6 +507,17 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
                   <ArrowRight className="w-4 h-4" />
                 </>
               )}
+            </button>
+
+            {/* Accesso rapido Cloud Firestore tramite Google */}
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={isSuccess}
+              className="w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs flex items-center justify-center gap-2 bg-slate-800/90 hover:bg-slate-800 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 transition-all cursor-pointer disabled:opacity-50"
+            >
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>Accedi con Google (Sincronizzazione Cloud Firestore)</span>
             </button>
           </form>
 

@@ -1,0 +1,229 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Bootstrapped connection verification document (read-only single doc get, no list/write)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Global Hardened Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdminTokenOnly() {
+      return isSignedIn() && request.auth.token.email == 'mrcmrcn@gmail.com';
+    }
+
+    function isAdmin() {
+      return isAdminTokenOnly() ||
+        (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidTimestampOnCreate(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function isValidTimestampOnUpdate(data) {
+      return data.createdAt == existing().createdAt && data.updatedAt == request.time;
+    }
+
+    // =========================================================================
+    // Validation Blueprint: UserProfile (/users/{userId})
+    // =========================================================================
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'tenantId', 'azienda', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'tenantId', 'azienda', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['operator', 'manager', 'admin']
+        && data.tenantId is string && data.tenantId.size() >= 1 && data.tenantId.size() <= 64 && data.tenantId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.azienda is string && data.azienda.size() >= 1 && data.azienda.size() <= 120;
+    }
+
+    // =========================================================================
+    // Validation Blueprint: TelemetryRecord (/telemetryRecords/{recordId})
+    // =========================================================================
+    function isValidTelemetryRecord(data) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'stabilimentoId', 'stabilimentoNome', 'azienda', 'fonte',
+          'timestampFormatted', 'timestampIso', 'timestampEpoch',
+          'indiceSaluteGlobale', 'oee', 'criticiCount', 'attenzioneCount', 'normaliCount',
+          'throughputPalletOra', 'potenzaAssorbitaKw', 'bemaVibrazioneG', 'bemaRpm',
+          'lgvSoc', 'baieRitardoMin', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerUid', 'stabilimentoId', 'stabilimentoNome', 'azienda', 'fonte',
+          'timestampFormatted', 'timestampIso', 'timestampEpoch',
+          'indiceSaluteGlobale', 'oee', 'criticiCount', 'attenzioneCount', 'normaliCount',
+          'throughputPalletOra', 'potenzaAssorbitaKw', 'bemaVibrazioneG', 'bemaRpm',
+          'lgvSoc', 'baieRitardoMin', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerUid)
+        && data.stabilimentoId is string && data.stabilimentoId.size() >= 1 && data.stabilimentoId.size() <= 64 && data.stabilimentoId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.stabilimentoNome is string && data.stabilimentoNome.size() >= 1 && data.stabilimentoNome.size() <= 160
+        && data.azienda is string && data.azienda.size() >= 1 && data.azienda.size() <= 120
+        && data.fonte in ['DAEMON_PYTHON_MTLS', 'UPLOAD_CSV_EVENTI', 'UPLOAD_CSV_TELEMETRIA', 'GATEWAY_AUTOSCAN']
+        && data.timestampFormatted is string && data.timestampFormatted.size() >= 1 && data.timestampFormatted.size() <= 40
+        && data.timestampIso is string && data.timestampIso.size() >= 10 && data.timestampIso.size() <= 40
+        && data.timestampEpoch is number && data.timestampEpoch >= 0
+        && data.indiceSaluteGlobale is number && data.indiceSaluteGlobale >= 0 && data.indiceSaluteGlobale <= 100
+        && data.oee is number && data.oee >= 0 && data.oee <= 100
+        && data.criticiCount is number && data.criticiCount >= 0 && data.criticiCount <= 100
+        && data.attenzioneCount is number && data.attenzioneCount >= 0 && data.attenzioneCount <= 100
+        && data.normaliCount is number && data.normaliCount >= 0 && data.normaliCount <= 100
+        && data.throughputPalletOra is number && data.throughputPalletOra >= 0 && data.throughputPalletOra <= 100000
+        && data.potenzaAssorbitaKw is number && data.potenzaAssorbitaKw >= 0 && data.potenzaAssorbitaKw <= 100000
+        && data.bemaVibrazioneG is number && data.bemaVibrazioneG >= 0 && data.bemaVibrazioneG <= 100
+        && data.bemaRpm is number && data.bemaRpm >= 0 && data.bemaRpm <= 10000
+        && data.lgvSoc is number && data.lgvSoc >= 0 && data.lgvSoc <= 100
+        && data.baieRitardoMin is number && data.baieRitardoMin >= 0 && data.baieRitardoMin <= 10000;
+    }
+
+    // =========================================================================
+    // Validation Blueprint: PlantOverride (/plantOverrides/{overrideId})
+    // =========================================================================
+    function isValidPlantOverride(data) {
+      return data.keys().hasAll(['ownerUid', 'stabilimentoId', 'sourceLabel', 'paramCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerUid', 'stabilimentoId', 'sourceLabel', 'fileNames', 'paramCount',
+          'rpmTavolaBema', 'vibrazioneCuscinettiG', 'tensioneNewton', 'socMedioFlottaPct',
+          'minutiRitardo', 'saturazioneWms', 'potenzaKw', 'throughputPalletOra',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && data.stabilimentoId is string && data.stabilimentoId.size() >= 1 && data.stabilimentoId.size() <= 64 && data.stabilimentoId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.sourceLabel is string && data.sourceLabel.size() >= 1 && data.sourceLabel.size() <= 80
+        && data.paramCount is number && data.paramCount >= 0 && data.paramCount <= 500
+        && (!('fileNames' in data) || (data.fileNames is list && data.fileNames.size() <= 10 && (data.fileNames.size() == 0 || (data.fileNames[0] is string && data.fileNames[0].size() <= 120))))
+        && (!('rpmTavolaBema' in data) || data.rpmTavolaBema is number)
+        && (!('vibrazioneCuscinettiG' in data) || data.vibrazioneCuscinettiG is number)
+        && (!('tensioneNewton' in data) || data.tensioneNewton is number)
+        && (!('socMedioFlottaPct' in data) || data.socMedioFlottaPct is number)
+        && (!('minutiRitardo' in data) || data.minutiRitardo is number)
+        && (!('saturazioneWms' in data) || data.saturazioneWms is number)
+        && (!('potenzaKw' in data) || data.potenzaKw is number)
+        && (!('throughputPalletOra' in data) || data.throughputPalletOra is number);
+    }
+
+    // =========================================================================
+    // Collection Match Blocks
+    // =========================================================================
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isOwner(adminId) || isAdminTokenOnly());
+      allow list: if isAdminTokenOnly();
+      allow create, update, delete: if isValidId(adminId) && isAdminTokenOnly();
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdminTokenOnly();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && isOwner(userId)
+        && incoming().uid == request.auth.uid
+        && (incoming().role == 'operator' || isAdminTokenOnly());
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidUserProfile(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().uid == existing().uid
+        && (
+          isAdmin() ||
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'tenantId', 'azienda', 'updatedAt'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    match /telemetryRecords/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdminTokenOnly());
+      allow create: if isSignedIn()
+        && isValidId(recordId)
+        && isValidTelemetryRecord(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && incoming().id == recordId
+        && (incoming().ownerUid == request.auth.uid || isAdmin());
+      allow update: if isSignedIn()
+        && isValidId(recordId)
+        && isValidTelemetryRecord(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'indiceSaluteGlobale', 'oee', 'criticiCount', 'attenzioneCount', 'normaliCount',
+              'throughputPalletOra', 'potenzaAssorbitaKw', 'bemaVibrazioneG', 'bemaRpm',
+              'lgvSoc', 'baieRitardoMin', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(recordId) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+
+    match /plantOverrides/{overrideId} {
+      allow get: if isSignedIn() && isValidId(overrideId) && (existing().ownerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdminTokenOnly());
+      allow create: if isSignedIn()
+        && isValidId(overrideId)
+        && isValidPlantOverride(incoming())
+        && isValidTimestampOnCreate(incoming())
+        && (incoming().ownerUid == request.auth.uid || isAdmin());
+      allow update: if isSignedIn()
+        && isValidId(overrideId)
+        && isValidPlantOverride(incoming())
+        && isValidTimestampOnUpdate(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().stabilimentoId == existing().stabilimentoId
+        && (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'sourceLabel', 'fileNames', 'paramCount',
+              'rpmTavolaBema', 'vibrazioneCuscinettiG', 'tensioneNewton', 'socMedioFlottaPct',
+              'minutiRitardo', 'saturazioneWms', 'potenzaKw', 'throughputPalletOra', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(overrideId) && (existing().ownerUid == request.auth.uid || isAdmin());
+    }
+  }
+}

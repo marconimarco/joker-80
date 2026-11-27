@@ -146,46 +146,76 @@ export class PlantTelemetryHistoryService {
   }
 
   /**
-   * Synchronize annual chronological history with backend disk storage (/api/telemetry/history)
+   * Merge remote records (e.g. from Firestore onSnapshot) into local timeline without duplicates
+   */
+  static mergeRemoteRecords(remoteRecords: PlantTelemetryRecord[]): PlantTelemetryRecord[] {
+    const localRecords = this.getHistoryRecords();
+    if (!Array.isArray(remoteRecords) || remoteRecords.length === 0) {
+      return localRecords;
+    }
+    const byId = new Map<string, PlantTelemetryRecord>();
+    for (const rec of localRecords) {
+      if (rec?.id) byId.set(rec.id, sanitizeHistoryRecord(rec));
+    }
+    for (const rec of remoteRecords) {
+      if (rec?.id) {
+        const prev = byId.get(rec.id);
+        const sanitized = sanitizeHistoryRecord(rec);
+        byId.set(
+          rec.id,
+          prev && prev.calcoli?.length > 0 && sanitized.calcoli.length === 0
+            ? { ...sanitized, calcoli: prev.calcoli }
+            : sanitized
+        );
+      }
+    }
+    const merged = Array.from(byId.values()).sort((a, b) => a.timestampEpoch - b.timestampEpoch);
+    this.saveRecords(merged);
+    return merged;
+  }
+
+  /**
+   * Synchronize annual chronological history with backend disk storage (/api/telemetry/history) and Firestore
    */
   static async syncFromServer(): Promise<PlantTelemetryRecord[]> {
-    const localRecords = this.getHistoryRecords();
+    let localRecords = this.getHistoryRecords();
     if (typeof window === 'undefined' || typeof fetch !== 'function') {
       return localRecords;
     }
     try {
       const res = await fetch('/api/telemetry/history');
       const contentType = res.headers.get('content-type') || '';
-      if (!res.ok || !contentType.includes('application/json')) {
-        return localRecords;
-      }
-      const data = await res.json();
-      const serverRecords: PlantTelemetryRecord[] = Array.isArray(data?.records) ? data.records : [];
-      if (serverRecords.length === 0) {
-        // Push local history baseline to server once if server file is still empty
-        if (localRecords.length > 0) {
-          fetch('/api/telemetry/history', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ records: localRecords })
-          }).catch(() => {});
+      if (res.ok && contentType.includes('application/json')) {
+        const data = await res.json();
+        const serverRecords: PlantTelemetryRecord[] = Array.isArray(data?.records) ? data.records : [];
+        if (serverRecords.length === 0) {
+          if (localRecords.length > 0) {
+            fetch('/api/telemetry/history', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ records: localRecords })
+            }).catch(() => {});
+          }
+        } else {
+          localRecords = this.mergeRemoteRecords(serverRecords);
         }
-        return localRecords;
       }
-
-      const byId = new Map<string, PlantTelemetryRecord>();
-      for (const rec of localRecords) {
-        if (rec?.id) byId.set(rec.id, sanitizeHistoryRecord(rec));
-      }
-      for (const rec of serverRecords) {
-        if (rec?.id) byId.set(rec.id, sanitizeHistoryRecord(rec));
-      }
-      const merged = Array.from(byId.values()).sort((a, b) => a.timestampEpoch - b.timestampEpoch);
-      this.saveRecords(merged);
-      return merged;
     } catch {
-      return localRecords;
+      // Continue with Firestore sync
     }
+
+    try {
+      const { fetchTelemetryRecordsFromFirestore, syncTelemetryBatchToFirestore } = await import('./firestoreSyncService');
+      const cloudRecords = await fetchTelemetryRecordsFromFirestore();
+      if (cloudRecords.length > 0) {
+        localRecords = this.mergeRemoteRecords(cloudRecords);
+      }
+      await syncTelemetryBatchToFirestore(localRecords);
+    } catch {
+      // Firestore unauthenticated or offline
+    }
+
+    return localRecords;
   }
 
   /**
@@ -387,6 +417,9 @@ export class PlantTelemetryHistoryService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ record: newRecord })
       }).catch(() => {});
+      import('./firestoreSyncService')
+        .then(mod => mod.syncTelemetryRecordToFirestore(newRecord))
+        .catch(() => {});
     }
 
     return newRecord;

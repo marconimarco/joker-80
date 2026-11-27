@@ -1,0 +1,323 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Profilo operatore o amministratore JOKER 80 autenticato con ruolo aziendale.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID Firebase Auth proprietario"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 160,
+          "description": "Email verificata dell'utente"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nome visualizzato"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["operator", "manager", "admin"],
+          "minLength": 5,
+          "maxLength": 16,
+          "description": "Ruolo applicativo dell'utente"
+        },
+        "tenantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID dello stabilimento predefinito"
+        },
+        "azienda": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Azienda assegnata"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server creazione"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server aggiornamento"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "tenantId", "azienda", "createdAt", "updatedAt"]
+    },
+    "TelemetryRecord": {
+      "title": "TelemetryRecord",
+      "description": "Istantanea telemetrica cronologica dello stabilimento (da CSV, demone PC locale o scansione gateway) conservata fino a 366 giorni.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identificativo univoco del record telemetrico"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID utente che ha sincronizzato il record"
+        },
+        "stabilimentoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID stabilimento"
+        },
+        "stabilimentoNome": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160,
+          "description": "Nome leggibile dello stabilimento"
+        },
+        "azienda": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Ragione sociale azienda"
+        },
+        "fonte": {
+          "type": "string",
+          "enum": ["DAEMON_PYTHON_MTLS", "UPLOAD_CSV_EVENTI", "UPLOAD_CSV_TELEMETRIA", "GATEWAY_AUTOSCAN"],
+          "minLength": 5,
+          "maxLength": 40,
+          "description": "Sorgente acquisizione dati"
+        },
+        "timestampFormatted": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40,
+          "description": "Data/ora formattata"
+        },
+        "timestampIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 40,
+          "description": "Timestamp ISO 8601"
+        },
+        "timestampEpoch": {
+          "type": "number",
+          "description": "Epoch millisecondi"
+        },
+        "indiceSaluteGlobale": {
+          "type": "number",
+          "description": "Indice di salute impianto (0-100)"
+        },
+        "oee": {
+          "type": "number",
+          "description": "Overall Equipment Effectiveness (%)"
+        },
+        "criticiCount": {
+          "type": "number",
+          "description": "Conteggio allarmi critici"
+        },
+        "attenzioneCount": {
+          "type": "number",
+          "description": "Conteggio avvisi attenzione"
+        },
+        "normaliCount": {
+          "type": "number",
+          "description": "Conteggio moduli normali"
+        },
+        "throughputPalletOra": {
+          "type": "number",
+          "description": "Portata pallet oraria"
+        },
+        "potenzaAssorbitaKw": {
+          "type": "number",
+          "description": "Potenza elettrica assorbita kW"
+        },
+        "bemaVibrazioneG": {
+          "type": "number",
+          "description": "Vibrazione cuscinetti Bema (g)"
+        },
+        "bemaRpm": {
+          "type": "number",
+          "description": "Velocità tavola Bema (RPM)"
+        },
+        "lgvSoc": {
+          "type": "number",
+          "description": "Carica media batterie flotta LGV (%)"
+        },
+        "baieRitardoMin": {
+          "type": "number",
+          "description": "Ritardo medio baie inbound/outbound (min)"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server creazione"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server aggiornamento"
+        }
+      },
+      "required": [
+        "id",
+        "ownerUid",
+        "stabilimentoId",
+        "stabilimentoNome",
+        "azienda",
+        "fonte",
+        "timestampFormatted",
+        "timestampIso",
+        "timestampEpoch",
+        "indiceSaluteGlobale",
+        "oee",
+        "criticiCount",
+        "attenzioneCount",
+        "normaliCount",
+        "throughputPalletOra",
+        "potenzaAssorbitaKw",
+        "bemaVibrazioneG",
+        "bemaRpm",
+        "lgvSoc",
+        "baieRitardoMin",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlantOverride": {
+      "title": "PlantOverride",
+      "description": "Parametri operativi attivi caricati via CSV o demone locale per uno specifico stabilimento e utente.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID utente proprietario"
+        },
+        "stabilimentoId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "ID stabilimento"
+        },
+        "sourceLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Etichetta sorgente attiva"
+        },
+        "fileNames": {
+          "type": "array",
+          "description": "Nomi dei file CSV caricati (massimo 10)",
+          "maxLength": 10
+        },
+        "paramCount": {
+          "type": "number",
+          "description": "Numero di parametri mappati"
+        },
+        "rpmTavolaBema": {
+          "type": "number",
+          "description": "RPM tavola Bema"
+        },
+        "vibrazioneCuscinettiG": {
+          "type": "number",
+          "description": "Vibrazione cuscinetti (g)"
+        },
+        "tensioneNewton": {
+          "type": "number",
+          "description": "Tensione film (N)"
+        },
+        "socMedioFlottaPct": {
+          "type": "number",
+          "description": "SoC medio flotta LGV (%)"
+        },
+        "minutiRitardo": {
+          "type": "number",
+          "description": "Ritardo baie (min)"
+        },
+        "saturazioneWms": {
+          "type": "number",
+          "description": "Saturazione WMS (%)"
+        },
+        "potenzaKw": {
+          "type": "number",
+          "description": "Potenza assorbita (kW)"
+        },
+        "throughputPalletOra": {
+          "type": "number",
+          "description": "Portata pallet/ora"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server creazione"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp server aggiornamento"
+        }
+      },
+      "required": ["ownerUid", "stabilimentoId", "sourceLabel", "paramCount", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Documento di registro amministratori autorizzati.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Profili privati degli utenti autenticati e configurazione stabilimento predefinito."
+    },
+    "/telemetryRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/TelemetryRecord" },
+      "description": "Archivio storico cronologico di telemetria industriale (CSV, demone locale e scansioni gateway)."
+    },
+    "/plantOverrides/{overrideId}": {
+      "schema": { "$ref": "#/entities/PlantOverride" },
+      "description": "Stato dei parametri reali attivi per ciascuno stabilimento sincronizzato su cloud."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Lista amministratori verificati."
+    }
+  }
+}
