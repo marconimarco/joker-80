@@ -87,6 +87,18 @@ export class PlantTelemetryScanner {
           if (latestData?.plantLatestDaemonInputs && typeof latestData.plantLatestDaemonInputs === 'object') {
             daemonInputs = latestData.plantLatestDaemonInputs;
             daemonReceivedAtEpoch = Number(latestData.plantLatestPacketEpoch || 0);
+            if (Object.keys(daemonInputs).length > 0) {
+              import('./firestoreSyncService')
+                .then(mod =>
+                  mod.syncPlantOverrideToFirestore(
+                    tenant.id,
+                    latestData.plantDataSourceLabel || 'Demone Locale PC',
+                    [],
+                    daemonInputs
+                  )
+                )
+                .catch(() => {});
+            }
           }
         }
       } catch {
@@ -109,8 +121,10 @@ export class PlantTelemetryScanner {
         const savedMeta = localStorage.getItem(`joker_custom_telemetry_meta_${tenant.id}`);
         if (savedMeta) {
           const metaParsed = JSON.parse(savedMeta);
-          if (metaParsed?.uploadedAt) {
-            const parsedTime = Date.parse(metaParsed.uploadedAt);
+          const latestEntry = Array.isArray(metaParsed) ? metaParsed[0] : metaParsed;
+          const isoStr = latestEntry?.uploadedAtIso || latestEntry?.uploadedAt;
+          if (isoStr) {
+            const parsedTime = Date.parse(isoStr);
             if (Number.isFinite(parsedTime)) csvUploadedAtEpoch = parsedTime;
           }
         }

@@ -1870,6 +1870,9 @@ export const QuantumCatalog: React.FC<Props> = ({
             currentUser={currentUser}
             tenants={tenants}
             onSelectTenant={onSelectTenant}
+            calculations={plantSupportedCalcs}
+            results={results}
+            formInputs={formInputs}
           />
         </div>
       )}

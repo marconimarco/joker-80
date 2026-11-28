@@ -1192,6 +1192,123 @@ async function startServer() {
     }
   });
 
+  app.post('/api/telemetry/history/prune', (req: Request, res: Response) => {
+    try {
+      const mode = req.body?.mode === 'compact' ? 'compact' : 'prune';
+      const maxAgeDays = Math.max(1, Math.min(3650, Math.floor(Number(req.body?.maxAgeDays ?? (mode === 'compact' ? 90 : 365)))));
+      const cutoffEpoch = Date.now() - maxAgeDays * 24 * 3600 * 1000;
+      const existing = readAnnualHistoryFile();
+
+      if (mode === 'prune') {
+        const kept = existing.filter(
+          r => r && (String(r.id || '').startsWith('seed-') || (typeof r.timestampEpoch === 'number' && r.timestampEpoch >= cutoffEpoch))
+        );
+        const removedCount = Math.max(0, existing.length - kept.length);
+        writeAnnualHistoryFile(kept);
+        return res.json({
+          success: true,
+          mode,
+          maxAgeDays,
+          removedCount,
+          createdCount: 0,
+          totalRecords: kept.length,
+        });
+      }
+
+      // mode === 'compact': collapse multi-point days older than maxAgeDays into 1 daily summary per plant
+      const recent: any[] = [];
+      const groups = new Map<string, any[]>();
+      for (const rec of existing) {
+        if (!rec || typeof rec.timestampEpoch !== 'number') continue;
+        if (String(rec.id || '').startsWith('seed-') || rec.timestampEpoch >= cutoffEpoch) {
+          recent.push(rec);
+          continue;
+        }
+        const dayIso = new Date(rec.timestampEpoch).toISOString().slice(0, 10);
+        const plantId = String(rec.stabilimentoId || 'barilla');
+        const key = `${plantId}__${dayIso}`;
+        const list = groups.get(key) || [];
+        list.push(rec);
+        groups.set(key, list);
+      }
+
+      let removedCount = 0;
+      let createdCount = 0;
+      const compactedOld: any[] = [];
+
+      for (const [key, items] of groups.entries()) {
+        if (items.length <= 1) {
+          compactedOld.push(...items);
+          continue;
+        }
+        const [plantId, dayIso] = key.split('__');
+        const yyyymmdd = dayIso.replace(/-/g, '');
+        const dailyId = `daily_${plantId.replace(/[^a-zA-Z0-9_\-]/g, '-')}_${yyyymmdd}`;
+        const base = items[items.length - 1];
+        const avgNum = (fn: (r: any) => number) => items.reduce((s, r) => s + fn(r), 0) / items.length;
+        const maxNum = (fn: (r: any) => number) => Math.max(...items.map(fn));
+        const minNum = (fn: (r: any) => number) => Math.min(...items.map(fn));
+
+        const midEpoch = Math.round(avgNum(r => finiteOr(r.timestampEpoch, cutoffEpoch)));
+        const midDate = new Date(midEpoch);
+        const formatted = midDate.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' 23:59';
+
+        const bemaVib = Number(avgNum(r => finiteOr(r.macchinari?.BEMA_FASCIATORE?.vibrazioneG, 0.34)).toFixed(2));
+        const bemaRpm = Number(avgNum(r => finiteOr(r.macchinari?.BEMA_FASCIATORE?.velocitaRpm, 48.5)).toFixed(1));
+        const lgvSoc = Math.round(minNum(r => finiteOr(r.macchinari?.FLOTTA_LGV?.batteriaSoC, 80)));
+        const baieDelay = Math.round(maxNum(r => finiteOr(r.macchinari?.BAIE_INBOUND_OUTBOUND?.ritardoMinuti, 12)));
+
+        const dailyRec = {
+          ...base,
+          id: dailyId,
+          timestamp: formatted,
+          timestampIso: `${dayIso}T23:59:00.000Z`,
+          timestampEpoch: midEpoch,
+          indiceSaluteGlobale: Math.round(avgNum(r => finiteOr(r.indiceSaluteGlobale, 85))),
+          oee: Math.round(avgNum(r => finiteOr(r.oee, 80))),
+          criticiCount: Math.round(maxNum(r => finiteOr(r.criticiCount, 0))),
+          attenzioneCount: Math.round(maxNum(r => finiteOr(r.attenzioneCount, 0))),
+          normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 21))),
+          throughputPalletOra: Math.round(avgNum(r => finiteOr(r.throughputPalletOra, 80))),
+          potenzaAssorbitaKw: Math.round(avgNum(r => finiteOr(r.potenzaAssorbitaKw, 88))),
+          macchinari: {
+            ...(base.macchinari || {}),
+            BEMA_FASCIATORE: {
+              ...(base.macchinari?.BEMA_FASCIATORE || { machineKey: 'BEMA_FASCIATORE', nome: 'Fasciatore Robotico Bema Silkworm 01' }),
+              vibrazioneG: bemaVib,
+              velocitaRpm: bemaRpm,
+            },
+            FLOTTA_LGV: {
+              ...(base.macchinari?.FLOTTA_LGV || { machineKey: 'FLOTTA_LGV', nome: 'Flotta Navette Laser LGV E80' }),
+              batteriaSoC: lgvSoc,
+            },
+            BAIE_INBOUND_OUTBOUND: {
+              ...(base.macchinari?.BAIE_INBOUND_OUTBOUND || { machineKey: 'BAIE_INBOUND_OUTBOUND', nome: 'Baie di Carico & Scarico WMS' }),
+              ritardoMinuti: baieDelay,
+            },
+          },
+        };
+        compactedOld.push(dailyRec);
+        removedCount += Math.max(0, items.length - 1);
+        if (!items.some(r => r.id === dailyId)) createdCount++;
+      }
+
+      const finalRecords = [...compactedOld, ...recent].sort((a, b) => a.timestampEpoch - b.timestampEpoch);
+      writeAnnualHistoryFile(finalRecords);
+
+      return res.json({
+        success: true,
+        mode,
+        maxAgeDays,
+        removedCount,
+        createdCount,
+        totalRecords: finalRecords.length,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore pulizia storico' });
+    }
+  });
+
   // 5c. Multi-OS Daemon Script Downloads (Linux systemd, macOS launchd, Windows, Docker)
   app.get('/api/daemon/download/:target', (req: Request, res: Response) => {
     const target = req.params.target;

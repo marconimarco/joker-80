@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Header } from './components/Header';
 import { QuantumCatalog } from './components/QuantumCatalog';
 import { NotificationsView } from './components/NotificationsView';
@@ -13,12 +13,14 @@ import { FactoryTenant, QuantumCalculationMeta, UserAccount } from './types/quan
 import { AuthStorage } from './services/authStorage';
 import { PlantTelemetryScanner, AutoScanSummary } from './services/plantTelemetryScanner';
 import { PlantTelemetryHistoryService, TelemetryDataSource } from './services/plantTelemetryHistory';
-import { auth, signInWithGoogle, signOutFirebase } from './firebase';
+import { auth } from './firebase';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
+  clearPlantOverrideInFirestore,
+  fetchPlantOverrideFromFirestore,
+  pruneOldTelemetryInFirestore,
   subscribeTelemetryRecords,
   syncPlantOverrideToFirestore,
-  syncTelemetryBatchToFirestore,
   syncUserProfileToFirestore,
 } from './services/firestoreSyncService';
 import { LayoutGrid, Bell, Sliders } from 'lucide-react';
@@ -81,6 +83,7 @@ export default function App() {
   const [targetInspectCalcId, setTargetInspectCalcId] = useState<number | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(false);
+  const hasPrunedRetentionRef = useRef<boolean>(false);
 
   // Track Firebase Auth readiness state
   useEffect(() => {
@@ -97,12 +100,78 @@ export default function App() {
       return;
     }
     syncUserProfileToFirestore(firebaseUser, activeTenant.id, activeTenant.azienda || 'Azienda').catch(() => {});
-    syncTelemetryBatchToFirestore(PlantTelemetryHistoryService.getHistoryRecords()).catch(() => {});
+    PlantTelemetryHistoryService.syncFromServer().catch(() => {});
+    if (!hasPrunedRetentionRef.current) {
+      hasPrunedRetentionRef.current = true;
+      pruneOldTelemetryInFirestore(366).catch(() => {});
+    }
+
+    // Hydrate saved plant overrides from Firestore if local browser storage has none (e.g. new browser/device)
+    let hasLocalOverride = false;
+    try {
+      hasLocalOverride = Boolean(localStorage.getItem(`joker_custom_telemetry_${activeTenant.id}`));
+    } catch {}
+    if (!hasLocalOverride) {
+      fetchPlantOverrideFromFirestore(activeTenant.id)
+        .then(async cloudOverride => {
+          if (!cloudOverride || activeTenantIdRef.current !== activeTenant.id) return;
+          try {
+            localStorage.setItem(
+              `joker_custom_telemetry_${activeTenant.id}`,
+              JSON.stringify(cloudOverride.inputsMap)
+            );
+            if (cloudOverride.fileNames.length > 0) {
+              const restoredMeta = cloudOverride.fileNames.map(fn => ({
+                fileName: fn,
+                formatType: 'multi_node',
+                rowCount: 0,
+                paramCount: Object.keys(cloudOverride.inputsMap).length,
+                paramKeys: Object.keys(cloudOverride.inputsMap),
+                uploadedAt: 'Sincronizzato da Firestore',
+                uploadedAtIso: new Date().toISOString(),
+              }));
+              localStorage.setItem(`joker_custom_telemetry_meta_${activeTenant.id}`, JSON.stringify(restoredMeta));
+            }
+            window.dispatchEvent(new CustomEvent('csv-telemetry-updated', { detail: { tenantId: activeTenant.id } }));
+          } catch {}
+          const summary = await PlantTelemetryScanner.scanPlantAndRun21Calculations(activeTenant, 'GATEWAY_AUTOSCAN');
+          if (activeTenantIdRef.current === activeTenant.id) {
+            setScanSummary(summary);
+          }
+        })
+        .catch(() => {});
+    }
+
+    const syncDaemonToCloud = async () => {
+      await PlantTelemetryHistoryService.syncFromServer().catch(() => {});
+      try {
+        const res = await fetch(`/api/telemetry/latest?stabilimentoId=${encodeURIComponent(activeTenant.id)}`);
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const d = await res.json();
+          if (d?.plantLatestDaemonInputs && Object.keys(d.plantLatestDaemonInputs).length > 0) {
+            await syncPlantOverrideToFirestore(
+              activeTenant.id,
+              d.plantDataSourceLabel || 'Demone Locale PC',
+              [],
+              d.plantLatestDaemonInputs
+            );
+          }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    const interval = setInterval(() => {
+      void syncDaemonToCloud();
+    }, 20000);
 
     const unsub = subscribeTelemetryRecords(records => {
       PlantTelemetryHistoryService.mergeRemoteRecords(records);
     });
     return () => {
+      clearInterval(interval);
       if (unsub) unsub();
     };
   }, [isFirebaseAuthReady, firebaseUser, activeTenant.id, activeTenant.azienda]);
@@ -236,7 +305,6 @@ export default function App() {
 
   const handleLogout = () => {
     AuthStorage.logout();
-    signOutFirebase().catch(() => {});
     setCurrentUser(null);
     setIsTrialAccepted(false);
     try {
@@ -312,11 +380,6 @@ export default function App() {
         isScanning={isScanning}
         onOpenCompanyPlantSelector={() => setIsCompanyPlantSelectorOpen(true)}
         firebaseUserEmail={firebaseUser?.email || null}
-        onConnectFirestore={() => {
-          signInWithGoogle().catch(err => {
-            console.error('Errore collegamento Firestore:', err);
-          });
-        }}
       />
 
       {/* Main Content View */}
@@ -337,6 +400,7 @@ export default function App() {
                   localStorage.removeItem(`joker_custom_telemetry_meta_${activeTenant.id}`);
                   window.dispatchEvent(new CustomEvent('csv-telemetry-updated', { detail: { tenantId: activeTenant.id } }));
                 } catch {}
+                clearPlantOverrideInFirestore(activeTenant.id).catch(() => {});
                 setImportedCsvInputs({});
                 runAutoTelemetryScan(activeTenant);
               }}
@@ -409,7 +473,11 @@ export default function App() {
             localStorage.setItem(`joker_custom_telemetry_${activeTenant.id}`, JSON.stringify(inputsMap));
             const rawMeta = localStorage.getItem(`joker_custom_telemetry_meta_${activeTenant.id}`);
             const parsedMeta = rawMeta ? JSON.parse(rawMeta) : null;
-            const fileNames = Array.isArray(parsedMeta?.files) ? parsedMeta.files : [];
+            const fileNames = Array.isArray(parsedMeta)
+              ? parsedMeta.map((m: any) => m?.fileName).filter(Boolean)
+              : Array.isArray(parsedMeta?.files)
+                ? parsedMeta.files
+                : [];
             const sourceLabel = source === 'UPLOAD_CSV_TELEMETRIA' ? 'CSV Tipologia 2' : 'CSV Tipologia 1';
             syncPlantOverrideToFirestore(activeTenant.id, sourceLabel, fileNames, inputsMap).catch(() => {});
           } catch {}

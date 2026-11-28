@@ -26,7 +26,6 @@ interface Props {
   isScanning?: boolean;
   onOpenCompanyPlantSelector: () => void;
   firebaseUserEmail?: string | null;
-  onConnectFirestore?: () => void;
 }
 
 export const Header: React.FC<Props> = ({
@@ -40,7 +39,6 @@ export const Header: React.FC<Props> = ({
   isScanning = false,
   onOpenCompanyPlantSelector,
   firebaseUserEmail,
-  onConnectFirestore
 }) => {
   const isAdmin = currentUser.ruolo === 'Amministratore';
   const isResponsabile = currentUser.ruolo === 'Responsabile di Stabilimento';
@@ -129,27 +127,17 @@ export const Header: React.FC<Props> = ({
             </div>
           </button>
 
-          {/* User Badge, Cloud Firestore Sync & Logout */}
+          {/* User Badge, Cloud Firestore Status & Logout */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {firebaseUserEmail ? (
+            {firebaseUserEmail && (
               <div
-                className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono"
-                title={`Database Cloud Firestore connesso (${firebaseUserEmail})`}
+                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono"
+                title={`Sincronizzazione Cloud Firestore attiva (${firebaseUserEmail})`}
               >
                 <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                <span>Firestore Attivo</span>
+                <span>Sync Cloud Attivo</span>
               </div>
-            ) : onConnectFirestore ? (
-              <button
-                type="button"
-                onClick={onConnectFirestore}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-emerald-950/60 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 text-[11px] font-mono transition-colors cursor-pointer"
-                title="Collega il tuo account Google per sincronizzare i dati con Cloud Firestore"
-              >
-                <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
-                <span>Collega Firestore</span>
-              </button>
-            ) : null}
+            )}
 
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono">
               {isAdmin ? (

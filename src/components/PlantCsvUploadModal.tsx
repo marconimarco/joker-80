@@ -345,6 +345,7 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
           paramCount: number;
           paramKeys: string[];
           uploadedAt: string;
+          uploadedAtIso?: string;
         }> = rawMeta ? JSON.parse(rawMeta) : [];
         const safeList = Array.isArray(existingMeta) ? existingMeta : [];
         const newEntry = {
@@ -353,7 +354,8 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
           rowCount: parsedRows.length,
           paramCount: Object.keys(extractedInputs).length,
           paramKeys: Object.keys(extractedInputs),
-          uploadedAt: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          uploadedAt: new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          uploadedAtIso: new Date().toISOString()
         };
         const updatedMeta = [
           newEntry,

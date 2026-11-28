@@ -474,6 +474,207 @@ export class PlantTelemetryHistoryService {
   }
 
   /**
+   * Prunes telemetry records older than maxAgeDays across local storage, server disk, and Firestore
+   */
+  static async pruneHistoryOlderThanDays(maxAgeDays: number): Promise<{
+    localRemoved: number;
+    serverRemoved: number;
+    cloudRemoved: number;
+    remaining: number;
+  }> {
+    const days = Math.max(1, Math.floor(maxAgeDays));
+    const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
+    const all = this.getHistoryRecords();
+    const kept = all.filter(
+      r => String(r.id).startsWith('seed-') || r.timestampEpoch >= cutoffEpoch
+    );
+    const localRemoved = Math.max(0, all.length - kept.length);
+    if (localRemoved > 0) {
+      this.saveRecords(kept);
+    }
+
+    let serverRemoved = 0;
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/telemetry/history/prune', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'prune', maxAgeDays: days }),
+        });
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          const data = await res.json();
+          serverRemoved = finiteOr(data?.removedCount, 0);
+        }
+      } catch {
+        // Ignore offline backend
+      }
+    }
+
+    let cloudRemoved = 0;
+    try {
+      const { pruneOldTelemetryInFirestore } = await import('./firestoreSyncService');
+      const cloudRes = await pruneOldTelemetryInFirestore(days);
+      cloudRemoved = cloudRes.deletedCount;
+    } catch {
+      // Firestore offline or unauthenticated
+    }
+
+    return {
+      localRemoved,
+      serverRemoved,
+      cloudRemoved,
+      remaining: kept.length,
+    };
+  }
+
+  /**
+   * Compacts telemetry records older than olderThanDays (default 90 days) into 1 daily point per plant
+   */
+  static async compactHistoryOlderThanDays(olderThanDays = 90): Promise<{
+    localRemoved: number;
+    localCreated: number;
+    serverRemoved: number;
+    cloudRemoved: number;
+    cloudCreated: number;
+    remaining: number;
+  }> {
+    const days = Math.max(1, Math.floor(olderThanDays));
+    const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
+    const all = this.getHistoryRecords();
+
+    const recent: PlantTelemetryRecord[] = [];
+    const groups = new Map<string, PlantTelemetryRecord[]>();
+
+    for (const rec of all) {
+      if (String(rec.id).startsWith('seed-') || rec.timestampEpoch >= cutoffEpoch) {
+        recent.push(rec);
+        continue;
+      }
+      const dayIso = new Date(rec.timestampEpoch).toISOString().slice(0, 10);
+      const key = `${rec.stabilimentoId}__${dayIso}`;
+      const list = groups.get(key) || [];
+      list.push(rec);
+      groups.set(key, list);
+    }
+
+    let localRemoved = 0;
+    let localCreated = 0;
+    const compactedOld: PlantTelemetryRecord[] = [];
+
+    for (const [key, items] of groups.entries()) {
+      if (items.length <= 1) {
+        compactedOld.push(...items);
+        continue;
+      }
+      const [plantId, dayIso] = key.split('__');
+      const yyyymmdd = dayIso.replace(/-/g, '');
+      const cleanPlant = plantId.replace(/[^a-zA-Z0-9_\-]/g, '-');
+      const dailyId = `daily_${cleanPlant}_${yyyymmdd}`;
+      const base = items[items.length - 1];
+      const avgNum = (fn: (r: PlantTelemetryRecord) => number) =>
+        items.reduce((s, r) => s + fn(r), 0) / items.length;
+      const maxNum = (fn: (r: PlantTelemetryRecord) => number) => Math.max(...items.map(fn));
+      const minNum = (fn: (r: PlantTelemetryRecord) => number) => Math.min(...items.map(fn));
+
+      const midEpoch = Math.round(avgNum(r => finiteOr(r.timestampEpoch, cutoffEpoch)));
+      const midDate = new Date(midEpoch);
+      const formatted =
+        midDate.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' 23:59';
+
+      const bemaVib = Number(avgNum(r => finiteOr(r.macchinari?.BEMA_FASCIATORE?.vibrazioneG, 0.34)).toFixed(2));
+      const bemaRpm = Number(avgNum(r => finiteOr(r.macchinari?.BEMA_FASCIATORE?.velocitaRpm, 48.5)).toFixed(1));
+      const lgvSoc = Math.round(minNum(r => finiteOr(r.macchinari?.FLOTTA_LGV?.batteriaSoC, 80)));
+      const baieDelay = Math.round(maxNum(r => finiteOr(r.macchinari?.BAIE_INBOUND_OUTBOUND?.ritardoMinuti, 12)));
+
+      const dailyRecord: PlantTelemetryRecord = {
+        ...base,
+        id: dailyId,
+        timestamp: formatted,
+        timestampIso: `${dayIso}T23:59:00.000Z`,
+        timestampEpoch: midEpoch,
+        indiceSaluteGlobale: Math.round(avgNum(r => finiteOr(r.indiceSaluteGlobale, 85))),
+        oee: Math.round(avgNum(r => finiteOr(r.oee, 80))),
+        criticiCount: Math.round(maxNum(r => finiteOr(r.criticiCount, 0))),
+        attenzioneCount: Math.round(maxNum(r => finiteOr(r.attenzioneCount, 0))),
+        normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 21))),
+        throughputPalletOra: Math.round(avgNum(r => finiteOr(r.throughputPalletOra, 80))),
+        potenzaAssorbitaKw: Math.round(avgNum(r => finiteOr(r.potenzaAssorbitaKw, 88))),
+        macchinari: {
+          ...base.macchinari,
+          BEMA_FASCIATORE: {
+            ...base.macchinari?.BEMA_FASCIATORE,
+            machineKey: 'BEMA_FASCIATORE',
+            nome: base.macchinari?.BEMA_FASCIATORE?.nome || 'Fasciatore Robotico Bema Silkworm 01',
+            stato: bemaVib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G ? 'ALLARME' : 'IN_MARCIA',
+            vibrazioneG: bemaVib,
+            velocitaRpm: bemaRpm,
+          },
+          FLOTTA_LGV: {
+            ...base.macchinari?.FLOTTA_LGV,
+            machineKey: 'FLOTTA_LGV',
+            nome: base.macchinari?.FLOTTA_LGV?.nome || 'Flotta Navette Laser LGV E80',
+            stato: lgvSoc < INDUSTRIAL_THRESHOLDS.LGV_SOC_CRIT_PCT ? 'ALLARME' : 'IN_MARCIA',
+            batteriaSoC: lgvSoc,
+          },
+          BAIE_INBOUND_OUTBOUND: {
+            ...base.macchinari?.BAIE_INBOUND_OUTBOUND,
+            machineKey: 'BAIE_INBOUND_OUTBOUND',
+            nome: base.macchinari?.BAIE_INBOUND_OUTBOUND?.nome || 'Baie di Carico & Scarico WMS',
+            stato: baieDelay > INDUSTRIAL_THRESHOLDS.BUFFER_TEMPO_ATTESA_CRIT_MIN ? 'ALLARME' : 'IN_MARCIA',
+            ritardoMinuti: baieDelay,
+          },
+        },
+      };
+
+      compactedOld.push(dailyRecord);
+      localRemoved += Math.max(0, items.length - 1);
+      if (!items.some(r => r.id === dailyId)) localCreated++;
+    }
+
+    const finalLocal = [...compactedOld, ...recent].sort((a, b) => a.timestampEpoch - b.timestampEpoch);
+    if (localRemoved > 0) {
+      this.saveRecords(finalLocal);
+    }
+
+    let serverRemoved = 0;
+    if (typeof window !== 'undefined' && typeof fetch === 'function') {
+      try {
+        const res = await fetch('/api/telemetry/history/prune', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'compact', maxAgeDays: days }),
+        });
+        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+          const data = await res.json();
+          serverRemoved = finiteOr(data?.removedCount, 0);
+        }
+      } catch {
+        // Ignore offline backend
+      }
+    }
+
+    let cloudRemoved = 0;
+    let cloudCreated = 0;
+    try {
+      const { compactOldTelemetryInFirestore } = await import('./firestoreSyncService');
+      const cloudRes = await compactOldTelemetryInFirestore(days);
+      cloudRemoved = cloudRes.removedCount;
+      cloudCreated = cloudRes.createdCount;
+    } catch {
+      // Firestore offline or unauthenticated
+    }
+
+    return {
+      localRemoved,
+      localCreated,
+      serverRemoved,
+      cloudRemoved,
+      cloudCreated,
+      remaining: finalLocal.length,
+    };
+  }
+
+  /**
    * Generates realistic initial historical progression from the very first data ingestion
    * over the past 7 days across major plants (Barilla, Nestlé, Ferrero, Sant'Anna)
    */

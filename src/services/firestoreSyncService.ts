@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -18,7 +19,9 @@ import { finiteOr } from '../utils/inputParser';
 import type { PlantTelemetryRecord, TelemetryDataSource } from './plantTelemetryHistory';
 
 const ADMIN_BOOTSTRAP_EMAIL = 'mrcmrcn@gmail.com';
-const MAX_LOCAL_SYNC_RECORDS = 150;
+const MAX_LOCAL_SYNC_RECORDS = 250;
+const syncedTelemetryIdsCache = new Set<string>();
+const lastSyncedOverrideSignatureByPlant = new Map<string, string>();
 
 function sanitizeDocId(raw: string, fallbackPrefix: string): string {
   const cleaned = String(raw || '')
@@ -142,6 +145,7 @@ export async function syncTelemetryRecordToFirestore(
     if (!existing.exists()) {
       await setDoc(ref, payload);
     }
+    syncedTelemetryIdsCache.add(docId);
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, docPath);
   }
@@ -157,6 +161,8 @@ export async function syncTelemetryBatchToFirestore(
     .slice(-MAX_LOCAL_SYNC_RECORDS);
 
   for (const rec of recentNonSeed) {
+    const docId = sanitizeDocId(rec.id, 'rec');
+    if (syncedTelemetryIdsCache.has(docId)) continue;
     await syncTelemetryRecordToFirestore(rec);
   }
 }
@@ -285,7 +291,11 @@ export async function fetchTelemetryRecordsFromFirestore(): Promise<PlantTelemet
       where('ownerUid', '==', auth.currentUser.uid)
     );
     const snap = await getDocs(q);
-    return snap.docs.map(d => mapDocToPlantTelemetryRecord(d.data()));
+    const results = snap.docs.map(d => {
+      syncedTelemetryIdsCache.add(d.id);
+      return mapDocToPlantTelemetryRecord(d.data());
+    });
+    return results;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, pathForList);
   }
@@ -305,7 +315,10 @@ export function subscribeTelemetryRecords(
   return onSnapshot(
     q,
     snapshot => {
-      const records = snapshot.docs.map(d => mapDocToPlantTelemetryRecord(d.data()));
+      const records = snapshot.docs.map(d => {
+        syncedTelemetryIdsCache.add(d.id);
+        return mapDocToPlantTelemetryRecord(d.data());
+      });
       onRecords(records);
     },
     error => {
@@ -344,10 +357,10 @@ export async function syncPlantOverrideToFirestore(
   }
 
   const numericMap: Array<[string, any]> = [
-    ['rpmTavolaBema', inputsMap?.rpm_tavola_bema ?? inputsMap?.giri_minuto],
-    ['vibrazioneCuscinettiG', inputsMap?.vibrazione_cuscinetti_g],
-    ['tensioneNewton', inputsMap?.tensione_newton],
-    ['socMedioFlottaPct', inputsMap?.soc_medio_flotta_pct],
+    ['rpmTavolaBema', inputsMap?.rpm_tavola_bema ?? inputsMap?.giri_minuto ?? inputsMap?.giri_minuto_rpm],
+    ['vibrazioneCuscinettiG', inputsMap?.vibrazione_cuscinetti_g ?? inputsMap?.vibrazione_g ?? inputsMap?.accelerazione_g ?? inputsMap?.vibrazione_cuscinetti_bema_g],
+    ['tensioneNewton', inputsMap?.tensione_newton ?? inputsMap?.tensione_film_n],
+    ['socMedioFlottaPct', inputsMap?.soc_medio_flotta_pct ?? inputsMap?.stato_carica_medio_soc ?? inputsMap?.batteria_soc],
     ['minutiRitardo', inputsMap?.ritardo_stimato_minuti ?? inputsMap?.minuti_ritardo],
     ['saturazioneWms', inputsMap?.saturazione_wms],
     ['potenzaKw', inputsMap?.potenza_erogata_totale_kw],
@@ -361,6 +374,13 @@ export async function syncPlantOverrideToFirestore(
         payload[fieldName] = n;
       }
     }
+  }
+
+  const sigObj = { ...payload };
+  delete sigObj.updatedAt;
+  const signature = JSON.stringify(sigObj);
+  if (lastSyncedOverrideSignatureByPlant.get(docId) === signature) {
+    return;
   }
 
   try {
@@ -379,7 +399,237 @@ export async function syncPlantOverrideToFirestore(
         createdAt: existingData.createdAt,
       });
     }
+    lastSyncedOverrideSignatureByPlant.set(docId, signature);
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, docPath);
   }
 }
+
+export async function fetchPlantOverrideFromFirestore(stabilimentoId: string): Promise<{
+  inputsMap: Record<string, any>;
+  fileNames: string[];
+  sourceLabel: string;
+} | null> {
+  if (!isAuthVerified() || !auth.currentUser) return null;
+
+  const cleanPlant = sanitizePlantId(stabilimentoId);
+  const docId = sanitizeDocId(`${auth.currentUser.uid}_${cleanPlant}`, 'ov');
+  const docPath = `plantOverrides/${docId}`;
+  const ref = doc(db, 'plantOverrides', docId);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const data = snap.data() || {};
+    const inputsMap: Record<string, any> = {};
+
+    if (typeof data.rpmTavolaBema === 'number') {
+      inputsMap.rpm_tavola_bema = data.rpmTavolaBema;
+      inputsMap.giri_minuto = data.rpmTavolaBema;
+    }
+    if (typeof data.vibrazioneCuscinettiG === 'number') {
+      inputsMap.vibrazione_cuscinetti_g = data.vibrazioneCuscinettiG;
+    }
+    if (typeof data.tensioneNewton === 'number') {
+      inputsMap.tensione_newton = data.tensioneNewton;
+    }
+    if (typeof data.socMedioFlottaPct === 'number') {
+      inputsMap.soc_medio_flotta_pct = data.socMedioFlottaPct;
+    }
+    if (typeof data.minutiRitardo === 'number') {
+      inputsMap.minuti_ritardo = data.minutiRitardo;
+      inputsMap.ritardo_stimato_minuti = data.minutiRitardo;
+    }
+    if (typeof data.saturazioneWms === 'number') {
+      inputsMap.saturazione_wms = data.saturazioneWms;
+    }
+    if (typeof data.potenzaKw === 'number') {
+      inputsMap.potenza_erogata_totale_kw = data.potenzaKw;
+    }
+    if (typeof data.throughputPalletOra === 'number') {
+      inputsMap.throughput_pallet_ora = data.throughputPalletOra;
+    }
+
+    if (Object.keys(inputsMap).length === 0) return null;
+
+    return {
+      inputsMap,
+      fileNames: Array.isArray(data.fileNames) ? data.fileNames.map(String) : [],
+      sourceLabel: typeof data.sourceLabel === 'string' ? data.sourceLabel : 'Cloud Firestore',
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, docPath);
+  }
+}
+
+export async function clearPlantOverrideInFirestore(stabilimentoId: string): Promise<void> {
+  if (!isAuthVerified() || !auth.currentUser) return;
+
+  const cleanPlant = sanitizePlantId(stabilimentoId);
+  const docId = sanitizeDocId(`${auth.currentUser.uid}_${cleanPlant}`, 'ov');
+  const docPath = `plantOverrides/${docId}`;
+  const ref = doc(db, 'plantOverrides', docId);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await deleteDoc(ref);
+    }
+    lastSyncedOverrideSignatureByPlant.delete(docId);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, docPath);
+  }
+}
+
+export async function pruneOldTelemetryInFirestore(
+  maxAgeDays: number
+): Promise<{ deletedCount: number }> {
+  if (!isAuthVerified() || !auth.currentUser) return { deletedCount: 0 };
+
+  const days = Math.max(1, Math.floor(maxAgeDays));
+  const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
+  const pathForList = 'telemetryRecords';
+  let deletedCount = 0;
+
+  try {
+    const q = query(
+      collection(db, pathForList),
+      where('ownerUid', '==', auth.currentUser.uid)
+    );
+    const snap = await getDocs(q);
+
+    for (const d of snap.docs) {
+      if (d.id.startsWith('seed-')) continue;
+      const data = d.data() || {};
+      const epoch = typeof data.timestampEpoch === 'number' ? data.timestampEpoch : Number(data.timestampEpoch);
+      if (Number.isFinite(epoch) && epoch < cutoffEpoch) {
+        await deleteDoc(doc(db, pathForList, d.id));
+        syncedTelemetryIdsCache.delete(d.id);
+        deletedCount++;
+      }
+    }
+    return { deletedCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, pathForList);
+  }
+}
+
+export async function compactOldTelemetryInFirestore(
+  olderThanDays = 90
+): Promise<{ removedCount: number; createdCount: number }> {
+  if (!isAuthVerified() || !auth.currentUser) return { removedCount: 0, createdCount: 0 };
+
+  const days = Math.max(1, Math.floor(olderThanDays));
+  const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
+  const pathForList = 'telemetryRecords';
+  let removedCount = 0;
+  let createdCount = 0;
+
+  try {
+    const q = query(
+      collection(db, pathForList),
+      where('ownerUid', '==', auth.currentUser.uid)
+    );
+    const snap = await getDocs(q);
+
+    const groups = new Map<string, Array<{ id: string; data: Record<string, any> }>>();
+    for (const d of snap.docs) {
+      if (d.id.startsWith('seed-')) continue;
+      const data = d.data() || {};
+      const epoch = typeof data.timestampEpoch === 'number' ? data.timestampEpoch : Number(data.timestampEpoch);
+      if (!Number.isFinite(epoch) || epoch >= cutoffEpoch) continue;
+
+      const plantId = sanitizePlantId(String(data.stabilimentoId || 'barilla'));
+      const dayIso = new Date(epoch).toISOString().slice(0, 10);
+      const groupKey = `${plantId}__${dayIso}`;
+      const list = groups.get(groupKey) || [];
+      list.push({ id: d.id, data });
+      groups.set(groupKey, list);
+    }
+
+    for (const [groupKey, items] of groups.entries()) {
+      if (items.length <= 1) continue;
+
+      const [plantId, dayIso] = groupKey.split('__');
+      const yyyymmdd = dayIso.replace(/-/g, '');
+      const dailyDocId = sanitizeDocId(`daily_${plantId}_${yyyymmdd}`, 'daily');
+      const dailyRef = doc(db, pathForList, dailyDocId);
+
+      const n = items.length;
+      const avg = (key: string, fb: number) =>
+        items.reduce((s, it) => s + finiteOr(it.data[key], fb), 0) / n;
+      const maxOf = (key: string, fb: number) =>
+        Math.max(...items.map(it => finiteOr(it.data[key], fb)));
+      const minOf = (key: string, fb: number) =>
+        Math.min(...items.map(it => finiteOr(it.data[key], fb)));
+
+      const firstData = items[0].data;
+      const midEpoch = Math.round(avg('timestampEpoch', cutoffEpoch));
+      const midDate = new Date(midEpoch);
+      const dayFormatted =
+        midDate.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' }) +
+        ' 23:59';
+
+      const hasCsv = items.some(
+        it => it.data.fonte === 'UPLOAD_CSV_TELEMETRIA' || it.data.fonte === 'UPLOAD_CSV_EVENTI'
+      );
+      const fonte: TelemetryDataSource = hasCsv
+        ? 'UPLOAD_CSV_TELEMETRIA'
+        : items.some(it => it.data.fonte === 'DAEMON_PYTHON_MTLS')
+          ? 'DAEMON_PYTHON_MTLS'
+          : 'GATEWAY_AUTOSCAN';
+
+      const metricsFields = {
+        indiceSaluteGlobale: clampNum(Math.round(avg('indiceSaluteGlobale', 85)), 85, 0, 100),
+        oee: clampNum(Math.round(avg('oee', 80)), 80, 0, 100),
+        criticiCount: clampNum(Math.round(maxOf('criticiCount', 0)), 0, 0, 100),
+        attenzioneCount: clampNum(Math.round(maxOf('attenzioneCount', 0)), 0, 0, 100),
+        normaliCount: clampNum(Math.round(minOf('normaliCount', 21)), 21, 0, 100),
+        throughputPalletOra: clampNum(Math.round(avg('throughputPalletOra', 80)), 80, 0, 100000),
+        potenzaAssorbitaKw: clampNum(Math.round(avg('potenzaAssorbitaKw', 88)), 88, 0, 100000),
+        bemaVibrazioneG: clampNum(Number(avg('bemaVibrazioneG', 0.34).toFixed(2)), 0.34, 0, 100),
+        bemaRpm: clampNum(Number(avg('bemaRpm', 48.5).toFixed(1)), 48.5, 0, 10000),
+        lgvSoc: clampNum(Math.round(minOf('lgvSoc', 80)), 80, 0, 100),
+        baieRitardoMin: clampNum(Math.round(maxOf('baieRitardoMin', 12)), 12, 0, 10000),
+      };
+
+      const existingSnap = await getDoc(dailyRef);
+      if (existingSnap.exists()) {
+        await updateDoc(dailyRef, {
+          ...metricsFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(dailyRef, {
+          id: dailyDocId,
+          ownerUid: auth.currentUser.uid,
+          stabilimentoId: sanitizePlantId(plantId),
+          stabilimentoNome: clampString(firstData.stabilimentoNome, 'Stabilimento JOKER 80', 160),
+          azienda: clampString(firstData.azienda, 'Azienda Industriale', 120),
+          fonte,
+          timestampFormatted: clampString(dayFormatted, dayIso, 40),
+          timestampIso: clampString(`${dayIso}T23:59:00.000Z`, midDate.toISOString(), 40),
+          timestampEpoch: clampNum(midEpoch, Date.now(), 0, 9999999999999),
+          ...metricsFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        createdCount++;
+      }
+      syncedTelemetryIdsCache.add(dailyDocId);
+
+      for (const item of items) {
+        if (item.id !== dailyDocId) {
+          await deleteDoc(doc(db, pathForList, item.id));
+          syncedTelemetryIdsCache.delete(item.id);
+          removedCount++;
+        }
+      }
+    }
+
+    return { removedCount, createdCount };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, pathForList);
+  }
+}
+

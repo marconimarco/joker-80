@@ -18,27 +18,46 @@ import {
   ArrowDownRight,
   Filter,
   Layers,
-  Sparkles
+  Sparkles,
+  Download,
+  Database,
+  Trash2,
+  Archive,
+  ShieldCheck
 } from 'lucide-react';
-import { FactoryTenant, UserAccount } from '../types/quantum';
+import { FactoryTenant, QuantumCalculationMeta, UserAccount } from '../types/quantum';
 import { PlantTelemetryHistoryService, PlantTelemetryRecord } from '../services/plantTelemetryHistory';
 import { PLANT_MACHINERY_NODES } from '../data/plantNodeCalculations';
+import { QUANTUM_CALCULATIONS } from '../data/calculationsMeta';
 import { finiteOr } from '../utils/inputParser';
+import {
+  downloadPlantFinalReportCsv,
+  downloadPlantFinalReportTxt,
+  PlantFinalReportOptions,
+} from '../utils/plantTrendReportExporter';
 
 interface Props {
   activeTenant: FactoryTenant;
   currentUser: UserAccount;
   tenants: FactoryTenant[];
   onSelectTenant?: (tenant: FactoryTenant) => void;
+  calculations?: QuantumCalculationMeta[];
+  results?: Record<number, any>;
+  formInputs?: Record<number, Record<string, any>>;
 }
 
 export const PlantTelemetryTrendCharts: React.FC<Props> = ({
   activeTenant,
   currentUser,
   tenants,
-  onSelectTenant
+  onSelectTenant,
+  calculations = QUANTUM_CALCULATIONS,
+  results = {},
+  formInputs = {},
 }) => {
   const isAdmin = currentUser.ruolo === 'Amministratore';
+  const canExportAndManageDb =
+    currentUser.ruolo === 'Amministratore' || currentUser.ruolo === 'Responsabile di Stabilimento';
 
   // Scope level: 'azienda' (Total Company) | 'stabilimento' (Specific Plant) | 'macchinario' (Specific Machinery)
   const [scopeLevel, setScopeLevel] = useState<'azienda' | 'stabilimento' | 'macchinario'>('stabilimento');
@@ -227,6 +246,20 @@ export const PlantTelemetryTrendCharts: React.FC<Props> = ({
     }, '');
   }, [pointsData]);
 
+  const machinePath = useMemo(() => {
+    if (scopeLevel !== 'macchinario' || pointsData.length === 0) return '';
+    const vals = pointsData.map(p => p.machineVal);
+    const minM = Math.min(...vals);
+    const maxM = Math.max(...vals);
+    const span = maxM - minM || 1;
+    return pointsData.reduce((acc, p, idx) => {
+      const norm = maxM === minM ? 0.5 : (p.machineVal - minM) / span;
+      const y = chartHeight - paddingY - norm * graphH;
+      const clampedY = Math.max(paddingY, Math.min(chartHeight - paddingY, y));
+      return idx === 0 ? `M ${p.x} ${clampedY}` : `${acc} L ${p.x} ${clampedY}`;
+    }, '');
+  }, [scopeLevel, pointsData, chartHeight, paddingY, graphH]);
+
   const healthAreaPath = useMemo(() => {
     if (pointsData.length === 0) return '';
     const firstX = pointsData[0].x;
@@ -242,6 +275,95 @@ export const PlantTelemetryTrendCharts: React.FC<Props> = ({
     if (lastRecord.attenzioneCount > 0) return { label: 'ATTENZIONE', color: 'amber', icon: AlertTriangle };
     return { label: 'OTTIMALE', color: 'emerald', icon: CheckCircle2 };
   }, [lastRecord]);
+
+  // Manager / Admin only: Final Report status & DB maintenance state
+  const [reportBanner, setReportBanner] = useState<string | null>(null);
+  const [showDbCleanupPanel, setShowDbCleanupPanel] = useState<boolean>(false);
+  const [isDbBusy, setIsDbBusy] = useState<boolean>(false);
+  const [pendingDbAction, setPendingDbAction] = useState<
+    | { type: 'compact'; days: number; label: string }
+    | { type: 'prune'; days: number; label: string }
+    | null
+  >(null);
+  const [dbStatusBanner, setDbStatusBanner] = useState<string | null>(null);
+
+  const dbAgeStats = useMemo(() => {
+    const all = PlantTelemetryHistoryService.getHistoryRecords().filter(
+      r => !String(r.id).startsWith('seed-')
+    );
+    const now = Date.now();
+    const dayMs = 24 * 3600 * 1000;
+    return {
+      totalReal: all.length,
+      olderThan90: all.filter(r => r.timestampEpoch < now - 90 * dayMs).length,
+      olderThan180: all.filter(r => r.timestampEpoch < now - 180 * dayMs).length,
+      olderThan270: all.filter(r => r.timestampEpoch < now - 270 * dayMs).length,
+      olderThan365: all.filter(r => r.timestampEpoch < now - 365 * dayMs).length,
+    };
+  }, [historyVersion]);
+
+  const companyPlants = useMemo(() => {
+    const targetLower = selectedAzienda.toLowerCase().trim();
+    const matched = availablePlants.filter(
+      p => (p.azienda || '').toLowerCase().trim() === targetLower
+    );
+    return matched.length > 0 ? matched : [selectedPlantTenant];
+  }, [availablePlants, selectedAzienda, selectedPlantTenant]);
+
+  const handleDownloadFinalReport = (format: 'txt' | 'csv') => {
+    if (!canExportAndManageDb) return;
+    const opts: PlantFinalReportOptions = {
+      scopeLevel,
+      timeRange,
+      aziendaName: selectedAzienda,
+      selectedPlant: selectedPlantTenant,
+      companyPlants,
+      machineDef: currentMachineDef,
+      records,
+      calculations,
+      results,
+      formInputs,
+      currentUser,
+    };
+    const fileName =
+      format === 'txt'
+        ? downloadPlantFinalReportTxt(opts)
+        : downloadPlantFinalReportCsv(opts);
+    setReportBanner(
+      `Report finale scaricato (${fileName}). Nessun dato è stato rimosso o modificato dal database.`
+    );
+  };
+
+  const handleExecuteDbAction = async () => {
+    if (!canExportAndManageDb || !pendingDbAction || isDbBusy) return;
+    setIsDbBusy(true);
+    setDbStatusBanner(null);
+    try {
+      if (pendingDbAction.type === 'compact') {
+        const res = await PlantTelemetryHistoryService.compactHistoryOlderThanDays(
+          pendingDbAction.days
+        );
+        const totRemoved = Math.max(res.localRemoved, res.cloudRemoved, res.serverRemoved);
+        setDbStatusBanner(
+          `Compattazione completata (> ${pendingDbAction.days}g): ${totRemoved} campioni multipli riassunti in medie giornaliere (${res.remaining} record attivi in archivio).`
+        );
+      } else {
+        const res = await PlantTelemetryHistoryService.pruneHistoryOlderThanDays(
+          pendingDbAction.days
+        );
+        const totRemoved = Math.max(res.localRemoved, res.cloudRemoved, res.serverRemoved);
+        setDbStatusBanner(
+          `Pulizia completata (> ${pendingDbAction.days}g): ${totRemoved} record obsoleti rimossi (${res.remaining} record conservati per i grafici).`
+        );
+      }
+      setHistoryVersion(v => v + 1);
+      setPendingDbAction(null);
+    } catch {
+      setDbStatusBanner('Operazione di manutenzione DB non completata. Riprova tra qualche istante.');
+    } finally {
+      setIsDbBusy(false);
+    }
+  };
 
   return (
     <div className="p-4 sm:p-5 rounded-2xl bg-gradient-to-br from-slate-900/90 via-slate-900/70 to-slate-950 border border-cyan-500/30 shadow-2xl space-y-4 font-mono text-xs">
@@ -727,6 +849,17 @@ export const PlantTelemetryTrendCharts: React.FC<Props> = ({
               />
             )}
 
+            {/* Linea Parametro Fisico Macchinario */}
+            {scopeLevel === 'macchinario' && machinePath && (
+              <path
+                d={machinePath}
+                fill="none"
+                stroke="#34d399"
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            )}
+
             {/* Punti campionati nel tempo */}
             {pointsData.map((pt, i) => {
               const hasAlert = pt.record.criticiCount > 0;
@@ -798,13 +931,224 @@ export const PlantTelemetryTrendCharts: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Controlli Riservati a Responsabili di Stabilimento & Amministratore */}
+      {canExportAndManageDb && (
+        <div className="space-y-3 pt-2 border-t border-slate-800/80">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 p-3 rounded-xl bg-slate-950/80 border border-cyan-500/25">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
+                <ShieldCheck className="w-4 h-4 text-cyan-400 shrink-0" />
+                <span>Report Finale Calcoli & Andamento (Solo Responsabili)</span>
+              </div>
+              <p className="text-[11px] text-slate-400">
+                Esporta risultati finali dei calcoli e andamento per{' '}
+                <strong className="text-slate-200">
+                  {scopeLevel === 'azienda'
+                    ? `Totale Società (${selectedAzienda})`
+                    : scopeLevel === 'macchinario'
+                      ? `Singolo Macchinario (${currentMachineDef.label.split('(')[0].trim()})`
+                      : `Stabilimento (${selectedPlantTenant.nome})`}
+                </strong>
+                . Sola lettura: non cancella mai il database.
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 flex-wrap">
+              <button
+                type="button"
+                onClick={() => handleDownloadFinalReport('txt')}
+                className="px-3 py-2 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                title="Scarica Report Finale completo in formato testo"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                <span>Scarica Report (.TXT)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadFinalReport('csv')}
+                className="px-3 py-2 rounded-lg bg-emerald-600/90 hover:bg-emerald-500 text-white font-bold text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer shadow-sm"
+                title="Scarica Report Finale in formato CSV per Excel"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Esporta Excel (.CSV)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowDbCleanupPanel(v => !v);
+                  setPendingDbAction(null);
+                }}
+                className={`px-3 py-2 rounded-lg border font-bold text-[11px] flex items-center gap-1.5 transition-colors cursor-pointer ${
+                  showDbCleanupPanel
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-300'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-300'
+                }`}
+                title="Gestisci la conservazione e pulizia dei dati storici nel DB"
+              >
+                <Database className="w-3.5 h-3.5 text-amber-400" />
+                <span>Manutenzione DB Storico</span>
+              </button>
+            </div>
+          </div>
+
+          {reportBanner && (
+            <div className="px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-[11px] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>{reportBanner}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setReportBanner(null)}
+                className="text-emerald-400 hover:text-white cursor-pointer text-[10px] underline shrink-0"
+              >
+                Chiudi
+              </button>
+            </div>
+          )}
+
+          {showDbCleanupPanel && (
+            <div className="p-3.5 rounded-xl bg-slate-950/90 border border-amber-500/30 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div>
+                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Archive className="w-4 h-4 text-amber-400" />
+                    <span>Politica di Conservazione & Pulizia Database</span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    Consigliato: conserva <strong className="text-slate-200">12 mesi</strong> per il grafico annuale e compatta in 1 media al giorno i dati oltre 90 giorni.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 text-[10px] text-slate-300 flex-wrap">
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    Record reali: <strong>{dbAgeStats.totalReal}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    &gt;90g: <strong>{dbAgeStats.olderThan90}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    &gt;6m: <strong>{dbAgeStats.olderThan180}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    &gt;9m: <strong>{dbAgeStats.olderThan270}</strong>
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700">
+                    &gt;12m: <strong>{dbAgeStats.olderThan365}</strong>
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={isDbBusy}
+                  onClick={() =>
+                    setPendingDbAction({
+                      type: 'compact',
+                      days: 90,
+                      label: 'Compatta in 1 punto giornaliero i dati più vecchi di 90 giorni (mantiene intatto il grafico a 12 mesi)',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/35 border border-cyan-500/40 text-cyan-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Archive className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Compatta dati &gt; 90g (Consigliato)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDbBusy}
+                  onClick={() =>
+                    setPendingDbAction({
+                      type: 'prune',
+                      days: 365,
+                      label: 'Elimina definitivamente dal DB i dati più vecchi di 12 mesi (365 giorni)',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 border border-emerald-500/40 text-emerald-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>Elimina &gt; 12 Mesi (Consigliato)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDbBusy}
+                  onClick={() =>
+                    setPendingDbAction({
+                      type: 'prune',
+                      days: 270,
+                      label: 'Elimina definitivamente dal DB i dati più vecchi di 9 mesi (270 giorni)',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-amber-600/15 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Elimina &gt; 9 Mesi</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isDbBusy}
+                  onClick={() =>
+                    setPendingDbAction({
+                      type: 'prune',
+                      days: 180,
+                      label: 'Elimina definitivamente dal DB i dati più vecchi di 6 mesi (180 giorni)',
+                    })
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-rose-600/15 hover:bg-rose-600/30 border border-rose-500/40 text-rose-200 font-bold text-[11px] flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Elimina &gt; 6 Mesi</span>
+                </button>
+              </div>
+
+              {pendingDbAction && (
+                <div className="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="text-[11px] text-amber-200">
+                    Confermi: <strong>{pendingDbAction.label}</strong>? (I dati più recenti resteranno intatti).
+                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isDbBusy}
+                      onClick={() => setPendingDbAction(null)}
+                      className="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
+                    >
+                      Annulla
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isDbBusy}
+                      onClick={handleExecuteDbAction}
+                      className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                    >
+                      {isDbBusy ? 'Esecuzione...' : 'Conferma Azione DB'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {dbStatusBanner && (
+                <div className="px-3 py-2 rounded-lg bg-cyan-500/10 border border-cyan-500/30 text-cyan-200 text-[11px]">
+                  {dbStatusBanner}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Nota Operativa */}
       <div className="text-[10px] text-slate-400 flex items-center justify-between flex-wrap gap-2 pt-1 border-t border-slate-800/60">
         <span>
-          Visualizzazione automatica aggiornata con ogni acquisizione da demone Python mTLS o caricamento file CSV.
+          Visualizzazione automatica aggiornata con ogni acquisizione da demone locale o caricamento file CSV.
         </span>
         <span className="text-cyan-400">
-          Nessuna manipolazione manuale necessaria: diagnosi in tempo reale attiva.
+          Esportazione report in sola lettura • Pulizia automatica oltre 12 mesi attiva.
         </span>
       </div>
 
