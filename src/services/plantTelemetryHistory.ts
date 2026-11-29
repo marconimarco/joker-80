@@ -146,7 +146,7 @@ export class PlantTelemetryHistoryService {
   }
 
   /**
-   * Merge remote records (e.g. from Firestore onSnapshot) into local timeline without duplicates
+   * Merge remote records (e.g. from Cloud SQL) into local timeline without duplicates
    */
   static mergeRemoteRecords(remoteRecords: PlantTelemetryRecord[]): PlantTelemetryRecord[] {
     const localRecords = this.getHistoryRecords();
@@ -175,7 +175,7 @@ export class PlantTelemetryHistoryService {
   }
 
   /**
-   * Synchronize annual chronological history with backend disk storage (/api/telemetry/history) and Firestore
+   * Synchronize annual chronological history with backend disk storage (/api/telemetry/history) and Cloud SQL
    */
   static async syncFromServer(): Promise<PlantTelemetryRecord[]> {
     let localRecords = this.getHistoryRecords();
@@ -201,18 +201,18 @@ export class PlantTelemetryHistoryService {
         }
       }
     } catch {
-      // Continue with Firestore sync
+      // Continue with Cloud SQL sync
     }
 
     try {
-      const { fetchTelemetryRecordsFromFirestore, syncTelemetryBatchToFirestore } = await import('./firestoreSyncService');
-      const cloudRecords = await fetchTelemetryRecordsFromFirestore();
+      const { fetchTelemetryRecordsFromSql, syncTelemetryBatchToSql } = await import('./cloudSqlSyncService');
+      const cloudRecords = await fetchTelemetryRecordsFromSql();
       if (cloudRecords.length > 0) {
         localRecords = this.mergeRemoteRecords(cloudRecords);
       }
-      await syncTelemetryBatchToFirestore(localRecords);
+      await syncTelemetryBatchToSql(localRecords);
     } catch {
-      // Firestore unauthenticated or offline
+      // Cloud SQL unauthenticated or offline
     }
 
     return localRecords;
@@ -417,8 +417,8 @@ export class PlantTelemetryHistoryService {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ record: newRecord })
       }).catch(() => {});
-      import('./firestoreSyncService')
-        .then(mod => mod.syncTelemetryRecordToFirestore(newRecord))
+      import('./cloudSqlSyncService')
+        .then(mod => mod.syncTelemetryRecordToSql(newRecord))
         .catch(() => {});
     }
 
@@ -512,11 +512,11 @@ export class PlantTelemetryHistoryService {
 
     let cloudRemoved = 0;
     try {
-      const { pruneOldTelemetryInFirestore } = await import('./firestoreSyncService');
-      const cloudRes = await pruneOldTelemetryInFirestore(days);
+      const { pruneOldTelemetryInSql } = await import('./cloudSqlSyncService');
+      const cloudRes = await pruneOldTelemetryInSql(days);
       cloudRemoved = cloudRes.deletedCount;
     } catch {
-      // Firestore offline or unauthenticated
+      // Cloud SQL offline or unauthenticated
     }
 
     return {
@@ -656,12 +656,12 @@ export class PlantTelemetryHistoryService {
     let cloudRemoved = 0;
     let cloudCreated = 0;
     try {
-      const { compactOldTelemetryInFirestore } = await import('./firestoreSyncService');
-      const cloudRes = await compactOldTelemetryInFirestore(days);
+      const { compactOldTelemetryInSql } = await import('./cloudSqlSyncService');
+      const cloudRes = await compactOldTelemetryInSql(days);
       cloudRemoved = cloudRes.removedCount;
       cloudCreated = cloudRes.createdCount;
     } catch {
-      // Firestore offline or unauthenticated
+      // Cloud SQL offline or unauthenticated
     }
 
     return {

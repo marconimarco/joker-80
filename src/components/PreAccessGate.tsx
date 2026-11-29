@@ -509,7 +509,7 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
               )}
             </button>
 
-            {/* Accesso rapido Cloud Firestore tramite Google */}
+            {/* Accesso rapido tramite Google */}
             <button
               type="button"
               onClick={handleGoogleLogin}
@@ -517,7 +517,7 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
               className="w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs flex items-center justify-center gap-2 bg-slate-800/90 hover:bg-slate-800 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 transition-all cursor-pointer disabled:opacity-50"
             >
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Accedi con Google (Sincronizzazione Cloud Firestore)</span>
+              <span>Accedi con Google</span>
             </button>
           </form>
 

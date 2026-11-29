@@ -88,9 +88,9 @@ export class PlantTelemetryScanner {
             daemonInputs = latestData.plantLatestDaemonInputs;
             daemonReceivedAtEpoch = Number(latestData.plantLatestPacketEpoch || 0);
             if (Object.keys(daemonInputs).length > 0) {
-              import('./firestoreSyncService')
+              import('./cloudSqlSyncService')
                 .then(mod =>
-                  mod.syncPlantOverrideToFirestore(
+                  mod.syncPlantOverrideToSql(
                     tenant.id,
                     latestData.plantDataSourceLabel || 'Demone Locale PC',
                     [],

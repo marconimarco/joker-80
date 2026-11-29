@@ -16,13 +16,13 @@ import { PlantTelemetryHistoryService, TelemetryDataSource } from './services/pl
 import { auth } from './firebase';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
-  clearPlantOverrideInFirestore,
-  fetchPlantOverrideFromFirestore,
-  pruneOldTelemetryInFirestore,
-  subscribeTelemetryRecords,
-  syncPlantOverrideToFirestore,
-  syncUserProfileToFirestore,
-} from './services/firestoreSyncService';
+  clearPlantOverrideInSql,
+  fetchPlantOverrideFromSql,
+  fetchTelemetryRecordsFromSql,
+  pruneOldTelemetryInSql,
+  syncPlantOverrideToSql,
+  syncUserProfileToSql,
+} from './services/cloudSqlSyncService';
 import { LayoutGrid, Bell, Sliders } from 'lucide-react';
 
 export default function App() {
@@ -94,25 +94,25 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Attach Firestore real-time synchronization ONLY when Firebase auth is ready and verified
+  // Attach Cloud SQL synchronization when Firebase Auth is ready and verified
   useEffect(() => {
     if (!isFirebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified) {
       return;
     }
-    syncUserProfileToFirestore(firebaseUser, activeTenant.id, activeTenant.azienda || 'Azienda').catch(() => {});
+    syncUserProfileToSql(firebaseUser, activeTenant.id, activeTenant.azienda || 'Azienda').catch(() => {});
     PlantTelemetryHistoryService.syncFromServer().catch(() => {});
     if (!hasPrunedRetentionRef.current) {
       hasPrunedRetentionRef.current = true;
-      pruneOldTelemetryInFirestore(366).catch(() => {});
+      pruneOldTelemetryInSql(366).catch(() => {});
     }
 
-    // Hydrate saved plant overrides from Firestore if local browser storage has none (e.g. new browser/device)
+    // Hydrate saved plant overrides from Cloud SQL if local browser storage has none (e.g. new browser/device)
     let hasLocalOverride = false;
     try {
       hasLocalOverride = Boolean(localStorage.getItem(`joker_custom_telemetry_${activeTenant.id}`));
     } catch {}
     if (!hasLocalOverride) {
-      fetchPlantOverrideFromFirestore(activeTenant.id)
+      fetchPlantOverrideFromSql(activeTenant.id)
         .then(async cloudOverride => {
           if (!cloudOverride || activeTenantIdRef.current !== activeTenant.id) return;
           try {
@@ -127,7 +127,7 @@ export default function App() {
                 rowCount: 0,
                 paramCount: Object.keys(cloudOverride.inputsMap).length,
                 paramKeys: Object.keys(cloudOverride.inputsMap),
-                uploadedAt: 'Sincronizzato da Firestore',
+                uploadedAt: 'Sincronizzato dal Cloud',
                 uploadedAtIso: new Date().toISOString(),
               }));
               localStorage.setItem(`joker_custom_telemetry_meta_${activeTenant.id}`, JSON.stringify(restoredMeta));
@@ -142,15 +142,21 @@ export default function App() {
         .catch(() => {});
     }
 
-    const syncDaemonToCloud = async () => {
+    const syncDaemonAndSql = async () => {
       await PlantTelemetryHistoryService.syncFromServer().catch(() => {});
+      try {
+        const sqlRecords = await fetchTelemetryRecordsFromSql();
+        if (sqlRecords.length > 0) {
+          PlantTelemetryHistoryService.mergeRemoteRecords(sqlRecords);
+        }
+      } catch {}
       try {
         const res = await fetch(`/api/telemetry/latest?stabilimentoId=${encodeURIComponent(activeTenant.id)}`);
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
           const d = await res.json();
           if (d?.plantLatestDaemonInputs && Object.keys(d.plantLatestDaemonInputs).length > 0) {
-            await syncPlantOverrideToFirestore(
+            await syncPlantOverrideToSql(
               activeTenant.id,
               d.plantDataSourceLabel || 'Demone Locale PC',
               [],
@@ -164,15 +170,11 @@ export default function App() {
     };
 
     const interval = setInterval(() => {
-      void syncDaemonToCloud();
+      void syncDaemonAndSql();
     }, 20000);
 
-    const unsub = subscribeTelemetryRecords(records => {
-      PlantTelemetryHistoryService.mergeRemoteRecords(records);
-    });
     return () => {
       clearInterval(interval);
-      if (unsub) unsub();
     };
   }, [isFirebaseAuthReady, firebaseUser, activeTenant.id, activeTenant.azienda]);
 
@@ -379,7 +381,6 @@ export default function App() {
         anomaliesCount={scanSummary && scanSummary.stabilimentoId === activeTenant.id ? scanSummary.anomalieTrovate : 0}
         isScanning={isScanning}
         onOpenCompanyPlantSelector={() => setIsCompanyPlantSelectorOpen(true)}
-        firebaseUserEmail={firebaseUser?.email || null}
       />
 
       {/* Main Content View */}
@@ -400,7 +401,7 @@ export default function App() {
                   localStorage.removeItem(`joker_custom_telemetry_meta_${activeTenant.id}`);
                   window.dispatchEvent(new CustomEvent('csv-telemetry-updated', { detail: { tenantId: activeTenant.id } }));
                 } catch {}
-                clearPlantOverrideInFirestore(activeTenant.id).catch(() => {});
+                clearPlantOverrideInSql(activeTenant.id).catch(() => {});
                 setImportedCsvInputs({});
                 runAutoTelemetryScan(activeTenant);
               }}
@@ -479,7 +480,7 @@ export default function App() {
                 ? parsedMeta.files
                 : [];
             const sourceLabel = source === 'UPLOAD_CSV_TELEMETRIA' ? 'CSV Tipologia 2' : 'CSV Tipologia 1';
-            syncPlantOverrideToFirestore(activeTenant.id, sourceLabel, fileNames, inputsMap).catch(() => {});
+            syncPlantOverrideToSql(activeTenant.id, sourceLabel, fileNames, inputsMap).catch(() => {});
           } catch {}
           runAutoTelemetryScan(activeTenant, source || 'UPLOAD_CSV_EVENTI');
         }}

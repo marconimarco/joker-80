@@ -25,7 +25,6 @@ interface Props {
   anomaliesCount?: number;
   isScanning?: boolean;
   onOpenCompanyPlantSelector: () => void;
-  firebaseUserEmail?: string | null;
 }
 
 export const Header: React.FC<Props> = ({
@@ -38,7 +37,6 @@ export const Header: React.FC<Props> = ({
   anomaliesCount = 0,
   isScanning = false,
   onOpenCompanyPlantSelector,
-  firebaseUserEmail,
 }) => {
   const isAdmin = currentUser.ruolo === 'Amministratore';
   const isResponsabile = currentUser.ruolo === 'Responsabile di Stabilimento';
@@ -127,18 +125,8 @@ export const Header: React.FC<Props> = ({
             </div>
           </button>
 
-          {/* User Badge, Cloud Firestore Status & Logout */}
+          {/* User Badge & Logout */}
           <div className="flex items-center gap-1.5 shrink-0">
-            {firebaseUserEmail && (
-              <div
-                className="hidden sm:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono"
-                title={`Sincronizzazione Cloud Firestore attiva (${firebaseUserEmail})`}
-              >
-                <span className="w-2 h-2 rounded-full bg-emerald-400 shrink-0" />
-                <span>Sync Cloud Attivo</span>
-              </div>
-            )}
-
             <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 border border-slate-800 text-xs font-mono">
               {isAdmin ? (
                 <ShieldCheck className="w-3.5 h-3.5 text-purple-400 shrink-0" />

@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
@@ -7,6 +8,17 @@ import https from 'https';
 import { parsePlantCsvContent } from './src/utils/csvTelemetryParser';
 import { INDUSTRIAL_THRESHOLDS } from './src/data/industrialThresholds';
 import { finiteOr, parseFlexibleInput } from './src/utils/inputParser';
+import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { getOrCreateUser } from './src/db/users.ts';
+import {
+  compactTelemetryRecordsSql,
+  deletePlantOverrideSql,
+  getPlantOverrideSql,
+  listTelemetryRecordsSql,
+  pruneTelemetryRecordsSql,
+  upsertPlantOverrideSql,
+  upsertTelemetryRecordsSql,
+} from './src/db/telemetry.ts';
 
 async function startServer() {
   const app = express();
@@ -751,6 +763,9 @@ async function startServer() {
       .slice(-MAX_ANNUAL_RECORDS);
 
     writeAnnualHistoryFile(mergedAnnual);
+    upsertTelemetryRecordsSql([newRecord], 'daemon_gateway', null).catch((err) => {
+      console.warn('[Cloud SQL Daemon History Warning]', err?.message || err);
+    });
     return { recorded: true, recordId: newRecord.id };
   }
 
@@ -982,6 +997,19 @@ async function startServer() {
         fileSignature,
         payload
       );
+
+      if (Object.keys(mergedDaemonInputs).length > 0) {
+        upsertPlantOverrideSql({
+          ownerUid: 'daemon_gateway',
+          userId: null,
+          stabilimentoId: plantMeta.id,
+          sourceLabel: dataSourceLabel,
+          fileNames: [],
+          inputsMap: mergedDaemonInputs,
+        }).catch((err) => {
+          console.warn('[Cloud SQL Daemon Override Warning]', err?.message || err);
+        });
+      }
 
       const mtlsStatus = getNIS2MtlsStatus();
 
@@ -1306,6 +1334,158 @@ async function startServer() {
       });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Errore pulizia storico' });
+    }
+  });
+
+  // 5b-ter. Authenticated Cloud SQL (PostgreSQL + Drizzle ORM) Persistence Endpoints
+  app.post('/api/sql/user/sync', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const { displayName, tenantId, azienda } = req.body || {};
+      const user = await getOrCreateUser(uid, req.user?.email || '', {
+        displayName,
+        tenantId,
+        azienda,
+      });
+      return res.json({ success: true, user });
+    } catch (err: any) {
+      console.error('SQL user sync failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore sincronizzazione profilo utente' });
+    }
+  });
+
+  app.get('/api/sql/telemetry', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const stabilimentoId = req.query.stabilimentoId as string | undefined;
+      const records = await listTelemetryRecordsSql(uid, stabilimentoId);
+      return res.json({ success: true, records });
+    } catch (err: any) {
+      console.error('SQL telemetry fetch failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore lettura storico telemetria' });
+    }
+  });
+
+  app.post('/api/sql/telemetry/sync', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const incoming = Array.isArray(req.body?.records)
+        ? req.body.records
+        : req.body?.record
+          ? [req.body.record]
+          : [];
+
+      if (incoming.length === 0) {
+        return res.json({ success: true, inserted: 0 });
+      }
+
+      const dbUser = await getOrCreateUser(uid, req.user?.email || '');
+      const result = await upsertTelemetryRecordsSql(incoming, uid, dbUser.id);
+      return res.json({ success: true, inserted: result.inserted });
+    } catch (err: any) {
+      console.error('SQL telemetry sync failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore salvataggio telemetria' });
+    }
+  });
+
+  app.post('/api/sql/telemetry/prune', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const mode = req.body?.mode === 'compact' ? 'compact' : 'prune';
+      const maxAgeDays = Math.max(
+        1,
+        Math.min(3650, Math.floor(Number(req.body?.maxAgeDays ?? (mode === 'compact' ? 90 : 365))))
+      );
+
+      if (mode === 'compact') {
+        const dbUser = await getOrCreateUser(uid, req.user?.email || '');
+        const result = await compactTelemetryRecordsSql(uid, dbUser.id, maxAgeDays);
+        return res.json({
+          success: true,
+          mode,
+          maxAgeDays,
+          removedCount: result.removedCount,
+          createdCount: result.createdCount,
+        });
+      }
+
+      const result = await pruneTelemetryRecordsSql(uid, maxAgeDays);
+      return res.json({
+        success: true,
+        mode,
+        maxAgeDays,
+        removedCount: result.deletedCount,
+        createdCount: 0,
+      });
+    } catch (err: any) {
+      console.error('SQL telemetry prune/compact failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore manutenzione storico telemetria' });
+    }
+  });
+
+  app.get('/api/sql/overrides/:stabilimentoId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const stabilimentoId = String(req.params.stabilimentoId || 'barilla');
+      const override = await getPlantOverrideSql(uid, stabilimentoId);
+      return res.json({ success: true, override });
+    } catch (err: any) {
+      console.error('SQL override fetch failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore lettura configurazione stabilimento' });
+    }
+  });
+
+  app.put('/api/sql/overrides/:stabilimentoId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const stabilimentoId = String(req.params.stabilimentoId || 'barilla');
+      const { sourceLabel, fileNames, inputsMap } = req.body || {};
+      const dbUser = await getOrCreateUser(uid, req.user?.email || '');
+      await upsertPlantOverrideSql({
+        ownerUid: uid,
+        userId: dbUser.id,
+        stabilimentoId,
+        sourceLabel: typeof sourceLabel === 'string' ? sourceLabel : 'CSV Impianto',
+        fileNames: Array.isArray(fileNames) ? fileNames : [],
+        inputsMap: inputsMap && typeof inputsMap === 'object' ? inputsMap : {},
+      });
+      return res.json({ success: true });
+    } catch (err: any) {
+      console.error('SQL override save failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore salvataggio configurazione stabilimento' });
+    }
+  });
+
+  app.delete('/api/sql/overrides/:stabilimentoId', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const uid = req.user?.uid;
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Utente non autenticato' });
+      }
+      const stabilimentoId = String(req.params.stabilimentoId || 'barilla');
+      await deletePlantOverrideSql(uid, stabilimentoId);
+      return res.json({ success: true });
+    } catch (err: any) {
+      console.error('SQL override delete failed:', err);
+      return res.status(500).json({ success: false, error: 'Errore rimozione configurazione stabilimento' });
     }
   });
 
