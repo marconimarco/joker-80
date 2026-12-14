@@ -13,7 +13,7 @@ import { FactoryTenant, QuantumCalculationMeta, UserAccount } from './types/quan
 import { AuthStorage } from './services/authStorage';
 import { PlantTelemetryScanner, AutoScanSummary } from './services/plantTelemetryScanner';
 import { PlantTelemetryHistoryService, TelemetryDataSource } from './services/plantTelemetryHistory';
-import { auth } from './firebase';
+import { auth, isAuthorizedGoogleEmail, signOutFirebase } from './firebase';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import {
   clearPlantOverrideInSql,
@@ -85,9 +85,15 @@ export default function App() {
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState<boolean>(false);
   const hasPrunedRetentionRef = useRef<boolean>(false);
 
-  // Track Firebase Auth readiness state
+  // Track Firebase Auth readiness state (restricted to authorized Google admin account)
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, user => {
+      if (user && (!user.emailVerified || !isAuthorizedGoogleEmail(user.email))) {
+        void signOutFirebase().catch(() => {});
+        setFirebaseUser(null);
+        setIsFirebaseAuthReady(true);
+        return;
+      }
       setFirebaseUser(user);
       setIsFirebaseAuthReady(true);
     });
@@ -96,7 +102,12 @@ export default function App() {
 
   // Attach Cloud SQL synchronization when Firebase Auth is ready and verified
   useEffect(() => {
-    if (!isFirebaseAuthReady || !firebaseUser || !firebaseUser.emailVerified) {
+    if (
+      !isFirebaseAuthReady ||
+      !firebaseUser ||
+      !firebaseUser.emailVerified ||
+      !isAuthorizedGoogleEmail(firebaseUser.email)
+    ) {
       return;
     }
     syncUserProfileToSql(firebaseUser, activeTenant.id, activeTenant.azienda || 'Azienda').catch(() => {});

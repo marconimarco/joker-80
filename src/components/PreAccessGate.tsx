@@ -21,7 +21,8 @@ import {
 import { LegalTermsModal } from './LegalTermsModal';
 import { UserAccount } from '../types/quantum';
 import { AuthStorage } from '../services/authStorage';
-import { signInWithGoogle } from '../firebase';
+import { onAuthStateChanged } from 'firebase/auth';
+import { auth, isAuthorizedGoogleEmail, signInWithGoogle, signOutFirebase } from '../firebase';
 
 interface Props {
   onUnlock: () => void;
@@ -55,11 +56,27 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
   const [selectedRole, setSelectedRole] = useState<'Responsabile' | 'Operatore' | 'Amministratore'>('Responsabile');
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>('barilla');
 
+  const [isAuthChecked, setIsAuthChecked] = useState(false);
+  const [isGoogleAuthenticated, setIsGoogleAuthenticated] = useState(false);
+
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     // Focus password field on mount
     inputRef.current?.focus();
+    const unsub = onAuthStateChanged(auth, user => {
+      if (user && (!user.emailVerified || !isAuthorizedGoogleEmail(user.email))) {
+        void signOutFirebase().catch(() => {});
+        setIsGoogleAuthenticated(false);
+        setIsAuthChecked(true);
+        return;
+      }
+      setIsGoogleAuthenticated(
+        Boolean(user && user.uid && user.emailVerified && isAuthorizedGoogleEmail(user.email))
+      );
+      setIsAuthChecked(true);
+    });
+    return () => unsub();
   }, []);
 
   // Resolve matching UserAccount
@@ -132,7 +149,10 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
   const handleGoogleLogin = async () => {
     setError(null);
     try {
-      await signInWithGoogle();
+      const user = await signInWithGoogle();
+      setIsGoogleAuthenticated(
+        Boolean(user && user.uid && user.emailVerified && isAuthorizedGoogleEmail(user.email))
+      );
       const alreadyAccepted = sessionStorage.getItem('joker80_legal_accepted') === 'true';
       if (alreadyAccepted) {
         completeAccess();
@@ -509,16 +529,18 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
               )}
             </button>
 
-            {/* Accesso rapido tramite Google */}
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={isSuccess}
-              className="w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs flex items-center justify-center gap-2 bg-slate-800/90 hover:bg-slate-800 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 transition-all cursor-pointer disabled:opacity-50"
-            >
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>Accedi con Google</span>
-            </button>
+            {/* Accesso rapido tramite Google (nascosto automaticamente se già autorizzato nel browser) */}
+            {isAuthChecked && !isGoogleAuthenticated && (
+              <button
+                type="button"
+                onClick={handleGoogleLogin}
+                disabled={isSuccess}
+                className="w-full py-2.5 px-4 rounded-xl font-mono font-bold text-xs flex items-center justify-center gap-2 bg-slate-800/90 hover:bg-slate-800 border border-emerald-500/40 hover:border-emerald-400 text-emerald-300 transition-all cursor-pointer disabled:opacity-50"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Accedi con Google</span>
+              </button>
+            )}
           </form>
 
           {/* Security & System Info Footer */}
