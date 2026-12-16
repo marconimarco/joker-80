@@ -1,6 +1,6 @@
-import { and, asc, eq, inArray, lt, notLike, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gte, inArray, lt, lte, ne, notLike, or } from 'drizzle-orm';
 import { db } from './index.ts';
-import { plantOverrides, telemetryRecords } from './schema.ts';
+import { plantOverrides, telemetryRecords, weeklyReports } from './schema.ts';
 import { finiteOr } from '../utils/inputParser.ts';
 
 export interface TelemetryRecordInput {
@@ -12,6 +12,11 @@ export interface TelemetryRecordInput {
   stabilimentoNome: string;
   azienda: string;
   fonte: string;
+  packetType?: string;
+  signatureVerified?: boolean;
+  payloadHash?: string;
+  alertedParams?: Record<string, any>;
+  summaryStats?: Record<string, any>;
   indiceSaluteGlobale: number;
   oee: number;
   criticiCount: number;
@@ -156,6 +161,11 @@ function mapRowToTelemetryRecord(row: typeof telemetryRecords.$inferSelect) {
     stabilimentoNome: row.stabilimentoNome,
     azienda: row.azienda,
     fonte: row.fonte,
+    packetType: row.packetType,
+    signatureVerified: row.signatureVerified,
+    payloadHash: row.payloadHash || undefined,
+    alertedParams: row.alertedParamsJson || undefined,
+    summaryStats: row.summaryStatsJson || undefined,
     indiceSaluteGlobale: row.indiceSaluteGlobale,
     oee: row.oee,
     criticiCount: row.criticiCount,
@@ -198,6 +208,11 @@ export async function upsertTelemetryRecordsSql(
         stabilimentoNome: String(rec.stabilimentoNome || 'Stabilimento JOKER 80').slice(0, 160),
         azienda: String(rec.azienda || 'Azienda Industriale').slice(0, 120),
         fonte: String(rec.fonte || 'GATEWAY_AUTOSCAN').slice(0, 40),
+        packetType: String(rec.packetType || 'SUMMARY_20M').slice(0, 32),
+        signatureVerified: Boolean(rec.signatureVerified),
+        payloadHash: rec.payloadHash ? String(rec.payloadHash).slice(0, 128) : null,
+        alertedParamsJson: rec.alertedParams && typeof rec.alertedParams === 'object' ? rec.alertedParams : null,
+        summaryStatsJson: rec.summaryStats && typeof rec.summaryStats === 'object' ? rec.summaryStats : null,
         timestampFormatted: String(rec.timestamp || new Date().toLocaleString('it-IT')).slice(0, 40),
         timestampIso: String(rec.timestampIso || new Date().toISOString()).slice(0, 40),
         timestampEpoch: Math.round(clampNum(rec.timestampEpoch, Date.now(), 0, 9999999999999)),
@@ -524,3 +539,499 @@ export async function deletePlantOverrideSql(
     throw new Error('Database error while clearing plant overrides.', { cause: error });
   }
 }
+
+export interface WeeklyPlantAggregation {
+  stabilimentoId: string;
+  stabilimentoNome: string;
+  azienda: string;
+  weekStartEpoch: number;
+  weekEndEpoch: number;
+  weekStartIso: string;
+  weekEndIso: string;
+  totalPacketsAnalyzed: number;
+  alertsCount: number;
+  summariesCount: number;
+  verifiedCount: number;
+  avgHealth: number;
+  minHealth: number;
+  avgOee: number;
+  avgThroughput: number;
+  peakThroughput: number;
+  avgPowerKw: number;
+  peakPowerKw: number;
+  avgVibrationG: number;
+  peakVibrationG: number;
+  avgRpm: number;
+  peakRpm: number;
+  minLgvSoc: number;
+  avgLgvSoc: number;
+  peakBayDelayMin: number;
+  avgBayDelayMin: number;
+  criticalEventsTotal: number;
+  warningEventsTotal: number;
+  machineryStats: Array<{
+    machineKey: string;
+    nome: string;
+    avgVibG: number;
+    peakVibG: number;
+    avgTempC: number;
+    peakTempC: number;
+    avgRpm: number;
+    peakRpm: number;
+    minSoc: number;
+    alarmHits: number;
+  }>;
+  latestMacchinari: Record<string, any>;
+}
+
+export async function aggregateWeeklyPlantDataSql(
+  stabilimentoId: string,
+  weekStartEpoch: number,
+  weekEndEpoch: number,
+  fallbackMeta?: { stabilimentoNome?: string; azienda?: string }
+): Promise<WeeklyPlantAggregation> {
+  const cleanPlant = sanitizePlantId(stabilimentoId);
+  const rows = await db
+    .select()
+    .from(telemetryRecords)
+    .where(
+      and(
+        eq(telemetryRecords.stabilimentoId, cleanPlant),
+        gte(telemetryRecords.timestampEpoch, weekStartEpoch),
+        lte(telemetryRecords.timestampEpoch, weekEndEpoch),
+        ne(telemetryRecords.packetType, 'WEEKLY_SYNTHETIC'),
+        notLike(telemetryRecords.id, 'seed-%')
+      )
+    )
+    .orderBy(asc(telemetryRecords.timestampEpoch));
+
+  const first = rows[0];
+  const last = rows[rows.length - 1];
+  const stabilimentoNome =
+    last?.stabilimentoNome || fallbackMeta?.stabilimentoNome || `Stabilimento ${cleanPlant}`;
+  const azienda = last?.azienda || fallbackMeta?.azienda || 'Azienda Industriale';
+
+  if (rows.length === 0) {
+    return {
+      stabilimentoId: cleanPlant,
+      stabilimentoNome,
+      azienda,
+      weekStartEpoch,
+      weekEndEpoch,
+      weekStartIso: new Date(weekStartEpoch).toISOString(),
+      weekEndIso: new Date(weekEndEpoch).toISOString(),
+      totalPacketsAnalyzed: 0,
+      alertsCount: 0,
+      summariesCount: 0,
+      verifiedCount: 0,
+      avgHealth: 95,
+      minHealth: 95,
+      avgOee: 89,
+      avgThroughput: 0,
+      peakThroughput: 0,
+      avgPowerKw: 0,
+      peakPowerKw: 0,
+      avgVibrationG: 0,
+      peakVibrationG: 0,
+      avgRpm: 0,
+      peakRpm: 0,
+      minLgvSoc: 100,
+      avgLgvSoc: 100,
+      peakBayDelayMin: 0,
+      avgBayDelayMin: 0,
+      criticalEventsTotal: 0,
+      warningEventsTotal: 0,
+      machineryStats: [],
+      latestMacchinari: {},
+    };
+  }
+
+  const n = rows.length;
+  const avg = (fn: (r: typeof telemetryRecords.$inferSelect) => number) =>
+    rows.reduce((sum, r) => sum + fn(r), 0) / n;
+  const maxOf = (fn: (r: typeof telemetryRecords.$inferSelect) => number) =>
+    Math.max(...rows.map(fn));
+  const minOf = (fn: (r: typeof telemetryRecords.$inferSelect) => number) =>
+    Math.min(...rows.map(fn));
+
+  const macMap = new Map<
+    string,
+    {
+      nome: string;
+      vibs: number[];
+      temps: number[];
+      rpms: number[];
+      socs: number[];
+      alarms: number;
+    }
+  >();
+
+  for (const row of rows) {
+    const macObj = row.macchinariJson && typeof row.macchinariJson === 'object' ? row.macchinariJson : {};
+    for (const [mKey, mVal] of Object.entries(macObj)) {
+      if (!mVal || typeof mVal !== 'object') continue;
+      const entry = macMap.get(mKey) || {
+        nome: String((mVal as any).nome || mKey),
+        vibs: [],
+        temps: [],
+        rpms: [],
+        socs: [],
+        alarms: 0,
+      };
+      if (typeof (mVal as any).vibrazioneG === 'number') entry.vibs.push((mVal as any).vibrazioneG);
+      if (typeof (mVal as any).temperaturaC === 'number') entry.temps.push((mVal as any).temperaturaC);
+      if (typeof (mVal as any).velocitaRpm === 'number') entry.rpms.push((mVal as any).velocitaRpm);
+      if (typeof (mVal as any).batteriaSoC === 'number') entry.socs.push((mVal as any).batteriaSoC);
+      if (String((mVal as any).stato || '').toUpperCase().includes('ALLARM')) entry.alarms += 1;
+      macMap.set(mKey, entry);
+    }
+  }
+
+  const avgArr = (arr: number[], fb = 0) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : fb);
+  const machineryStats = Array.from(macMap.entries()).map(([machineKey, item]) => ({
+    machineKey,
+    nome: item.nome,
+    avgVibG: Number(avgArr(item.vibs, 0).toFixed(2)),
+    peakVibG: item.vibs.length ? Number(Math.max(...item.vibs).toFixed(2)) : 0,
+    avgTempC: Number(avgArr(item.temps, 0).toFixed(1)),
+    peakTempC: item.temps.length ? Number(Math.max(...item.temps).toFixed(1)) : 0,
+    avgRpm: Number(avgArr(item.rpms, 0).toFixed(1)),
+    peakRpm: item.rpms.length ? Number(Math.max(...item.rpms).toFixed(1)) : 0,
+    minSoc: item.socs.length ? Math.round(Math.min(...item.socs)) : 100,
+    alarmHits: item.alarms,
+  }));
+
+  return {
+    stabilimentoId: cleanPlant,
+    stabilimentoNome,
+    azienda,
+    weekStartEpoch,
+    weekEndEpoch,
+    weekStartIso: new Date(weekStartEpoch).toISOString(),
+    weekEndIso: new Date(weekEndEpoch).toISOString(),
+    totalPacketsAnalyzed: n,
+    alertsCount: rows.filter(r => r.packetType === 'ALERT_5S' || r.criticiCount > 0).length,
+    summariesCount: rows.filter(r => r.packetType === 'SUMMARY_20M').length,
+    verifiedCount: rows.filter(r => r.signatureVerified).length,
+    avgHealth: Math.round(avg(r => finiteOr(r.indiceSaluteGlobale, 85))),
+    minHealth: Math.round(minOf(r => finiteOr(r.indiceSaluteGlobale, 85))),
+    avgOee: Math.round(avg(r => finiteOr(r.oee, 80))),
+    avgThroughput: Math.round(avg(r => finiteOr(r.throughputPalletOra, 80))),
+    peakThroughput: Math.round(maxOf(r => finiteOr(r.throughputPalletOra, 80))),
+    avgPowerKw: Number(avg(r => finiteOr(r.potenzaAssorbitaKw, 85)).toFixed(1)),
+    peakPowerKw: Number(maxOf(r => finiteOr(r.potenzaAssorbitaKw, 85)).toFixed(1)),
+    avgVibrationG: Number(avg(r => finiteOr(r.bemaVibrazioneG, 0.34)).toFixed(2)),
+    peakVibrationG: Number(maxOf(r => finiteOr(r.bemaVibrazioneG, 0.34)).toFixed(2)),
+    avgRpm: Number(avg(r => finiteOr(r.bemaRpm, 48)).toFixed(1)),
+    peakRpm: Number(maxOf(r => finiteOr(r.bemaRpm, 48)).toFixed(1)),
+    minLgvSoc: Math.round(minOf(r => finiteOr(r.lgvSoc, 80))),
+    avgLgvSoc: Math.round(avg(r => finiteOr(r.lgvSoc, 80))),
+    peakBayDelayMin: Math.round(maxOf(r => finiteOr(r.baieRitardoMin, 10))),
+    avgBayDelayMin: Number(avg(r => finiteOr(r.baieRitardoMin, 10)).toFixed(1)),
+    criticalEventsTotal: rows.reduce((s, r) => s + (r.criticiCount || 0), 0),
+    warningEventsTotal: rows.reduce((s, r) => s + (r.attenzioneCount || 0), 0),
+    machineryStats,
+    latestMacchinari: (last?.macchinariJson && typeof last.macchinariJson === 'object' ? last.macchinariJson : first?.macchinariJson) || {},
+  };
+}
+
+export async function saveWeeklyReportSql(entry: {
+  id: string;
+  stabilimentoId: string;
+  stabilimentoNome: string;
+  azienda: string;
+  weekStartIso: string;
+  weekEndIso: string;
+  weekStartEpoch: number;
+  weekEndEpoch: number;
+  totalPacketsAnalyzed: number;
+  alertsCount: number;
+  summariesCount: number;
+  aggregatesJson: Record<string, any>;
+  recipientsJson: string[];
+  pdfHashSha256: string;
+  pdfBase64: string;
+  emailSent: boolean;
+  emailMessageId?: string | null;
+  emailError?: string | null;
+  detailedRowsDeleted: number;
+  syntheticRecordId?: string | null;
+}) {
+  await db
+    .insert(weeklyReports)
+    .values({
+      id: sanitizeId(entry.id, 'wrep'),
+      stabilimentoId: sanitizePlantId(entry.stabilimentoId),
+      stabilimentoNome: entry.stabilimentoNome.slice(0, 160),
+      azienda: entry.azienda.slice(0, 120),
+      weekStartIso: entry.weekStartIso,
+      weekEndIso: entry.weekEndIso,
+      weekStartEpoch: entry.weekStartEpoch,
+      weekEndEpoch: entry.weekEndEpoch,
+      totalPacketsAnalyzed: entry.totalPacketsAnalyzed,
+      alertsCount: entry.alertsCount,
+      summariesCount: entry.summariesCount,
+      aggregatesJson: entry.aggregatesJson,
+      recipientsJson: entry.recipientsJson,
+      pdfHashSha256: entry.pdfHashSha256,
+      pdfBase64: entry.pdfBase64,
+      emailSent: entry.emailSent,
+      emailMessageId: entry.emailMessageId || null,
+      emailError: entry.emailError || null,
+      detailedRowsDeleted: entry.detailedRowsDeleted,
+      syntheticRecordId: entry.syntheticRecordId || null,
+    })
+    .onConflictDoUpdate({
+      target: weeklyReports.id,
+      set: {
+        recipientsJson: entry.recipientsJson,
+        pdfHashSha256: entry.pdfHashSha256,
+        pdfBase64: entry.pdfBase64,
+        emailSent: entry.emailSent,
+        emailMessageId: entry.emailMessageId || null,
+        emailError: entry.emailError || null,
+        detailedRowsDeleted: entry.detailedRowsDeleted,
+        syntheticRecordId: entry.syntheticRecordId || null,
+      },
+    });
+}
+
+/**
+ * STRICT SAFETY GUARD:
+ * Deletes weekly detailed telemetry rows and preserves 1 synthetic weekly summary row
+ * ONLY AFTER explicit confirmation that the certified PDF email was dispatched cleanly.
+ */
+export async function finalizeWeeklyCleanupAfterEmailSql(params: {
+  emailSentConfirmed: boolean;
+  emailMessageId: string;
+  reportId: string;
+  aggregation: WeeklyPlantAggregation;
+  pdfHashSha256: string;
+}): Promise<{ detailedRowsDeleted: number; syntheticRecordId: string; syntheticRecord: TelemetryRecordInput }> {
+  if (!params.emailSentConfirmed || !params.emailMessageId) {
+    throw new Error(
+      'Sicurezza Integrità Dati: impossibile svuotare i record dettagliati senza conferma di invio email riuscito.'
+    );
+  }
+
+  const agg = params.aggregation;
+  const cleanPlant = sanitizePlantId(agg.stabilimentoId);
+  const yyyymmdd = agg.weekEndIso.slice(0, 10).replace(/-/g, '');
+  const syntheticRecordId = sanitizeId(`weekly_${cleanPlant}_${yyyymmdd}`, 'weekly');
+  const endDt = new Date(agg.weekEndEpoch);
+  const formatted =
+    endDt.toLocaleDateString('it-IT', { day: '2-digit', month: '2-digit', year: '2-digit' }) + ' 23:59';
+
+  const syntheticRecord: TelemetryRecordInput = {
+    id: syntheticRecordId,
+    timestamp: formatted,
+    timestampIso: agg.weekEndIso,
+    timestampEpoch: agg.weekEndEpoch,
+    stabilimentoId: cleanPlant,
+    stabilimentoNome: agg.stabilimentoNome,
+    azienda: agg.azienda,
+    fonte: 'WEEKLY_CERTIFIED_ARCHIVE',
+    packetType: 'WEEKLY_SYNTHETIC',
+    signatureVerified: true,
+    payloadHash: params.pdfHashSha256,
+    summaryStats: {
+      reportId: params.reportId,
+      totalPacketsAnalyzed: agg.totalPacketsAnalyzed,
+      alertsCount: agg.alertsCount,
+      summariesCount: agg.summariesCount,
+      avgPowerKw: agg.avgPowerKw,
+      peakPowerKw: agg.peakPowerKw,
+      peakVibrationG: agg.peakVibrationG,
+      peakRpm: agg.peakRpm,
+    },
+    indiceSaluteGlobale: agg.avgHealth,
+    oee: agg.avgOee,
+    criticiCount: agg.alertsCount,
+    attenzioneCount: agg.warningEventsTotal,
+    normaliCount: Math.max(0, 21 - Math.min(21, agg.alertsCount)),
+    throughputPalletOra: agg.avgThroughput,
+    potenzaAssorbitaKw: agg.avgPowerKw,
+    macchinari: {
+      ...(agg.latestMacchinari || {}),
+      BEMA_FASCIATORE: {
+        machineKey: 'BEMA_FASCIATORE',
+        nome: 'Fasciatore Robotico Bema Silkworm 01',
+        stato: agg.peakVibrationG > 0.65 ? 'ALLARME' : 'IN_MARCIA',
+        vibrazioneG: agg.peakVibrationG || agg.avgVibrationG,
+        velocitaRpm: agg.peakRpm || agg.avgRpm,
+        cicliOra: agg.avgThroughput,
+      },
+      FLOTTA_LGV: {
+        machineKey: 'FLOTTA_LGV',
+        nome: 'Flotta Navette Laser LGV E80',
+        stato: agg.minLgvSoc < 25 ? 'ALLARME' : 'IN_MARCIA',
+        batteriaSoC: agg.minLgvSoc,
+      },
+      BAIE_INBOUND_OUTBOUND: {
+        machineKey: 'BAIE_INBOUND_OUTBOUND',
+        nome: 'Baie di Carico & Scarico WMS',
+        stato: agg.peakBayDelayMin > 40 ? 'ALLARME' : 'IN_MARCIA',
+        ritardoMinuti: agg.peakBayDelayMin,
+      },
+    },
+    calcoli: [],
+  };
+
+  return await db.transaction(async tx => {
+    const deletedRows = await tx
+      .delete(telemetryRecords)
+      .where(
+        and(
+          eq(telemetryRecords.stabilimentoId, cleanPlant),
+          gte(telemetryRecords.timestampEpoch, agg.weekStartEpoch),
+          lte(telemetryRecords.timestampEpoch, agg.weekEndEpoch),
+          ne(telemetryRecords.packetType, 'WEEKLY_SYNTHETIC'),
+          ne(telemetryRecords.id, syntheticRecordId),
+          notLike(telemetryRecords.id, 'seed-%')
+        )
+      )
+      .returning({ id: telemetryRecords.id });
+
+    await tx
+      .insert(telemetryRecords)
+      .values({
+        id: syntheticRecordId,
+        userId: null,
+        ownerUid: 'daemon_gateway',
+        stabilimentoId: cleanPlant,
+        stabilimentoNome: agg.stabilimentoNome.slice(0, 160),
+        azienda: agg.azienda.slice(0, 120),
+        fonte: 'WEEKLY_CERTIFIED_ARCHIVE',
+        packetType: 'WEEKLY_SYNTHETIC',
+        signatureVerified: true,
+        payloadHash: params.pdfHashSha256,
+        alertedParamsJson: null,
+        summaryStatsJson: syntheticRecord.summaryStats || null,
+        timestampFormatted: formatted,
+        timestampIso: agg.weekEndIso,
+        timestampEpoch: agg.weekEndEpoch,
+        indiceSaluteGlobale: clampNum(agg.avgHealth, 85, 0, 100),
+        oee: clampNum(agg.avgOee, 80, 0, 100),
+        criticiCount: Math.round(clampNum(agg.alertsCount, 0, 0, 10000)),
+        attenzioneCount: Math.round(clampNum(agg.warningEventsTotal, 0, 0, 10000)),
+        normaliCount: Math.round(clampNum(Math.max(0, 21 - Math.min(21, agg.alertsCount)), 21, 0, 100)),
+        throughputPalletOra: clampNum(agg.avgThroughput, 80, 0, 100000),
+        potenzaAssorbitaKw: clampNum(agg.avgPowerKw, 88, 0, 100000),
+        bemaVibrazioneG: clampNum(agg.peakVibrationG || agg.avgVibrationG, 0.34, 0, 100),
+        bemaRpm: clampNum(agg.peakRpm || agg.avgRpm, 48.5, 0, 10000),
+        lgvSoc: clampNum(agg.minLgvSoc, 80, 0, 100),
+        baieRitardoMin: clampNum(agg.peakBayDelayMin, 12, 0, 10000),
+        macchinariJson: syntheticRecord.macchinari || {},
+        calcoliJson: [],
+      })
+      .onConflictDoUpdate({
+        target: telemetryRecords.id,
+        set: {
+          payloadHash: params.pdfHashSha256,
+          summaryStatsJson: syntheticRecord.summaryStats || null,
+          indiceSaluteGlobale: clampNum(agg.avgHealth, 85, 0, 100),
+          oee: clampNum(agg.avgOee, 80, 0, 100),
+          updatedAt: new Date(),
+        },
+      });
+
+    await tx
+      .update(weeklyReports)
+      .set({
+        emailSent: true,
+        emailMessageId: params.emailMessageId,
+        emailError: null,
+        detailedRowsDeleted: deletedRows.length,
+        syntheticRecordId,
+      })
+      .where(eq(weeklyReports.id, sanitizeId(params.reportId, 'wrep')));
+
+    return {
+      detailedRowsDeleted: deletedRows.length,
+      syntheticRecordId,
+      syntheticRecord,
+    };
+  });
+}
+
+export async function listWeeklyReportsSql(stabilimentoId?: string) {
+  const rows =
+    stabilimentoId && stabilimentoId !== 'all'
+      ? await db
+          .select({
+            id: weeklyReports.id,
+            stabilimentoId: weeklyReports.stabilimentoId,
+            stabilimentoNome: weeklyReports.stabilimentoNome,
+            azienda: weeklyReports.azienda,
+            weekStartIso: weeklyReports.weekStartIso,
+            weekEndIso: weeklyReports.weekEndIso,
+            weekStartEpoch: weeklyReports.weekStartEpoch,
+            weekEndEpoch: weeklyReports.weekEndEpoch,
+            totalPacketsAnalyzed: weeklyReports.totalPacketsAnalyzed,
+            alertsCount: weeklyReports.alertsCount,
+            summariesCount: weeklyReports.summariesCount,
+            aggregatesJson: weeklyReports.aggregatesJson,
+            recipientsJson: weeklyReports.recipientsJson,
+            pdfHashSha256: weeklyReports.pdfHashSha256,
+            emailSent: weeklyReports.emailSent,
+            emailMessageId: weeklyReports.emailMessageId,
+            emailError: weeklyReports.emailError,
+            detailedRowsDeleted: weeklyReports.detailedRowsDeleted,
+            syntheticRecordId: weeklyReports.syntheticRecordId,
+            createdAt: weeklyReports.createdAt,
+          })
+          .from(weeklyReports)
+          .where(eq(weeklyReports.stabilimentoId, sanitizePlantId(stabilimentoId)))
+          .orderBy(desc(weeklyReports.createdAt))
+      : await db
+          .select({
+            id: weeklyReports.id,
+            stabilimentoId: weeklyReports.stabilimentoId,
+            stabilimentoNome: weeklyReports.stabilimentoNome,
+            azienda: weeklyReports.azienda,
+            weekStartIso: weeklyReports.weekStartIso,
+            weekEndIso: weeklyReports.weekEndIso,
+            weekStartEpoch: weeklyReports.weekStartEpoch,
+            weekEndEpoch: weeklyReports.weekEndEpoch,
+            totalPacketsAnalyzed: weeklyReports.totalPacketsAnalyzed,
+            alertsCount: weeklyReports.alertsCount,
+            summariesCount: weeklyReports.summariesCount,
+            aggregatesJson: weeklyReports.aggregatesJson,
+            recipientsJson: weeklyReports.recipientsJson,
+            pdfHashSha256: weeklyReports.pdfHashSha256,
+            emailSent: weeklyReports.emailSent,
+            emailMessageId: weeklyReports.emailMessageId,
+            emailError: weeklyReports.emailError,
+            detailedRowsDeleted: weeklyReports.detailedRowsDeleted,
+            syntheticRecordId: weeklyReports.syntheticRecordId,
+            createdAt: weeklyReports.createdAt,
+          })
+          .from(weeklyReports)
+          .orderBy(desc(weeklyReports.createdAt));
+
+  return rows;
+}
+
+export async function getWeeklyReportByIdSql(reportId: string) {
+  const rows = await db
+    .select()
+    .from(weeklyReports)
+    .where(eq(weeklyReports.id, sanitizeId(reportId, 'wrep')))
+    .limit(1);
+  return rows[0] || null;
+}
+
+export async function hasClosedWeeklyReportSql(
+  stabilimentoId: string,
+  weekEndDateIsoPrefix: string
+): Promise<boolean> {
+  const rows = await db
+    .select({ id: weeklyReports.id, weekEndIso: weeklyReports.weekEndIso, emailSent: weeklyReports.emailSent })
+    .from(weeklyReports)
+    .where(and(eq(weeklyReports.stabilimentoId, sanitizePlantId(stabilimentoId)), eq(weeklyReports.emailSent, true)))
+    .orderBy(desc(weeklyReports.createdAt))
+    .limit(10);
+
+  return rows.some(r => String(r.weekEndIso || '').startsWith(weekEndDateIsoPrefix));
+}
+

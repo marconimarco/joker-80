@@ -1,6 +1,7 @@
 import { relations } from 'drizzle-orm';
 import {
   bigint,
+  boolean,
   integer,
   jsonb,
   pgTable,
@@ -30,6 +31,11 @@ export const telemetryRecords = pgTable('telemetry_records', {
   stabilimentoNome: text('stabilimento_nome').notNull(),
   azienda: text('azienda').notNull(),
   fonte: text('fonte').notNull(),
+  packetType: text('packet_type').notNull().default('SUMMARY_20M'),
+  signatureVerified: boolean('signature_verified').notNull().default(false),
+  payloadHash: text('payload_hash'),
+  alertedParamsJson: jsonb('alerted_params_json').$type<Record<string, any>>(),
+  summaryStatsJson: jsonb('summary_stats_json').$type<Record<string, any>>(),
   timestampFormatted: text('timestamp_formatted').notNull(),
   timestampIso: text('timestamp_iso').notNull(),
   timestampEpoch: bigint('timestamp_epoch', { mode: 'number' }).notNull(),
@@ -48,6 +54,30 @@ export const telemetryRecords = pgTable('telemetry_records', {
   calcoliJson: jsonb('calcoli_json').$type<Array<Record<string, any>>>(),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const weeklyReports = pgTable('weekly_reports', {
+  id: text('id').primaryKey(),
+  stabilimentoId: text('stabilimento_id').notNull(),
+  stabilimentoNome: text('stabilimento_nome').notNull(),
+  azienda: text('azienda').notNull(),
+  weekStartIso: text('week_start_iso').notNull(),
+  weekEndIso: text('week_end_iso').notNull(),
+  weekStartEpoch: bigint('week_start_epoch', { mode: 'number' }).notNull(),
+  weekEndEpoch: bigint('week_end_epoch', { mode: 'number' }).notNull(),
+  totalPacketsAnalyzed: integer('total_packets_analyzed').notNull().default(0),
+  alertsCount: integer('alerts_count').notNull().default(0),
+  summariesCount: integer('summaries_count').notNull().default(0),
+  aggregatesJson: jsonb('aggregates_json').$type<Record<string, any>>().notNull(),
+  recipientsJson: jsonb('recipients_json').$type<string[]>().notNull(),
+  pdfHashSha256: text('pdf_hash_sha256').notNull(),
+  pdfBase64: text('pdf_base64'),
+  emailSent: boolean('email_sent').notNull().default(false),
+  emailMessageId: text('email_message_id'),
+  emailError: text('email_error'),
+  detailedRowsDeleted: integer('detailed_rows_deleted').notNull().default(0),
+  syntheticRecordId: text('synthetic_record_id'),
+  createdAt: timestamp('created_at').defaultNow(),
 });
 
 export const plantOverrides = pgTable('plant_overrides', {

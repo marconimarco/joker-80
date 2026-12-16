@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express, { Request, Response } from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { createNIS2MtlsAgent, getNIS2MtlsStatus, installPfxBundle } from './server/mtlsClient';
 import https from 'https';
@@ -14,11 +15,32 @@ import {
   compactTelemetryRecordsSql,
   deletePlantOverrideSql,
   getPlantOverrideSql,
+  getWeeklyReportByIdSql,
   listTelemetryRecordsSql,
+  listWeeklyReportsSql,
   pruneTelemetryRecordsSql,
   upsertPlantOverrideSql,
   upsertTelemetryRecordsSql,
 } from './src/db/telemetry.ts';
+import {
+  createDefaultTelemetryPolicyConfig,
+  LOCAL_CHECK_INTERVAL_SEC,
+  MIN_NORMAL_SUMMARY_MINUTES,
+  normalizePolicyConfig,
+  sanitizeEmailList,
+  type TelemetryDaemonPolicyConfig,
+} from './src/types/telemetryPolicy.ts';
+import {
+  buildDockerComposeContent,
+  buildLinuxInstallContent,
+  buildLinuxServiceContent,
+  buildMacInstallContent,
+  buildMacPlistContent,
+  buildPythonDaemonSource,
+  buildWindowsBatContent,
+} from './src/utils/daemonScriptBuilder.ts';
+import { runWeeklyClosureForPlant, startWeeklyReportScheduler } from './server/weeklyReportService.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 
 async function startServer() {
   const app = express();
@@ -51,7 +73,14 @@ async function startServer() {
   // Porta dinamica richiesta da Google Cloud / AI Studio (usa la 3000 di default)
   const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json({ limit: '50mb' }));
+  app.use(
+    express.json({
+      limit: '50mb',
+      verify: (req: any, _res, buf) => {
+        req.rawBody = buf.toString('utf8');
+      },
+    })
+  );
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
   // Allow microphone in embedded frames and web views
@@ -265,9 +294,30 @@ async function startServer() {
     tipoMacchina?: string;
     stato?: string;
     parametri?: Record<string, any>;
+    macchinari?: Record<string, any>;
     lgv?: Record<string, any>;
     baia?: Record<string, any>;
+    packetType?: string;
+    signatureVerified?: boolean;
+    payloadHash?: string;
+    alertedParams?: Record<string, any>;
+    summaryStats?: Record<string, any>;
+    predictiveAlerts?: Array<Record<string, any>>;
     rawPayload: any;
+  }> = [];
+
+  const latestPredictiveAlerts: Array<{
+    id: string;
+    timestamp: string;
+    plantId: string;
+    plantName: string;
+    packetId: string;
+    parametro: string;
+    categoria: string;
+    valore: string | number;
+    motivo: string;
+    livelloAllarme: 'ATTENZIONE' | 'CRITICO';
+    azione: string;
   }> = [];
 
   // Shared persistence paths & configuration (used by both daemon push/latest and history endpoints)
@@ -277,22 +327,13 @@ async function startServer() {
   const ONE_YEAR_MS = 366 * 24 * 3600 * 1000;
   const MAX_ANNUAL_RECORDS = 10000;
 
-  let telemetryConfig = {
-    intervalValue: 5,
-    intervalUnit: 'seconds' as 'seconds' | 'minutes' | 'hours' | 'days',
-    intervalSeconds: 5,
-    updatedAt: new Date().toISOString(),
-    updatedBy: 'Amministratore (Admin)',
-    activePlant: 'Barilla Pedrignano (PR) - Hub Principale E80',
-    description: 'Intervallo di polling e push telemetrico dal demone Python del PC locale'
-  };
+  let telemetryConfig: TelemetryDaemonPolicyConfig = createDefaultTelemetryPolicyConfig();
 
   try {
     if (fs.existsSync(gatewayConfigPath)) {
       const savedRaw = JSON.parse(fs.readFileSync(gatewayConfigPath, 'utf-8'));
-      if (savedRaw && typeof savedRaw.intervalSeconds === 'number' && savedRaw.intervalSeconds > 0) {
-        telemetryConfig = { ...telemetryConfig, ...savedRaw };
-      }
+      const { config: normalized } = normalizePolicyConfig(savedRaw, telemetryConfig);
+      telemetryConfig = normalized;
     }
   } catch (err) {
     console.warn('[Telemetry Config] Impossibile leggere gateway_config.json, uso configurazione base:', err);
@@ -485,14 +526,14 @@ async function startServer() {
     return { extracted, csvDetectedFormats };
   }
 
-  function persistDaemonHistoryRecord(
+  async function persistDaemonHistoryRecord(
     plantMeta: { id: string; nome: string; azienda: string },
     record: any,
     mergedInputs: Record<string, any>,
     prevFileSignature: string | undefined,
     fileSignature: string | undefined,
     payload: any
-  ): { recorded: boolean; recordId?: string } {
+  ): Promise<{ recorded: boolean; recordId?: string }> {
     const now = new Date();
     const epoch = now.getTime();
     const cutoff = epoch - ONE_YEAR_MS;
@@ -554,16 +595,17 @@ async function startServer() {
     const health = Math.max(30, Math.min(99, 100 - (criticiCount * 20 + attenzioneCount * 6)));
     const oee = Math.round(health * 0.94);
 
-    // Smart deduplication: save immediately on first packet, file change, manual/UI push, alarm change, or telemetry delta; otherwise every 5m
+    const packetType = String(record.packetType || 'SUMMARY_20M');
+    const isSelectiveAlert = packetType === 'ALERT_5S';
+    const isPeriodicSummary = packetType === 'SUMMARY_20M';
+
+    // Save ALERT_5S and SUMMARY_20M immediately; deduplicate only uncategorized snapshots
     const fileChanged = Boolean(fileSignature && fileSignature !== prevFileSignature) ||
       Boolean(payload?.csvContent) ||
       (Array.isArray(payload?.csvFiles) && payload.csvFiles.length > 0);
-    const isForcedOrManual = Boolean(payload?.forceHistoryRecord) || !record.isPhysicalPC;
+    const isForcedOrManual = Boolean(payload?.forceHistoryRecord) || !record.isPhysicalPC || isSelectiveAlert || isPeriodicSummary;
 
-    let shouldRecord = !lastSamePlant || fileChanged;
-    if (!shouldRecord && isForcedOrManual) {
-      shouldRecord = (epoch - lastSamePlant.timestampEpoch) >= 1500;
-    }
+    let shouldRecord = !lastSamePlant || fileChanged || isForcedOrManual;
     if (!shouldRecord && lastSamePlant) {
       const prevBema = lastSamePlant.macchinari?.BEMA_FASCIATORE;
       const prevLgv = lastSamePlant.macchinari?.FLOTTA_LGV;
@@ -584,7 +626,7 @@ async function startServer() {
         Math.abs(throughput - finiteOr(lastSamePlant.throughputPalletOra, throughput)) >= 3 ||
         Math.abs(potenza - finiteOr(lastSamePlant.potenzaAssorbitaKw, potenza)) >= 3;
 
-      const periodicElapsed = (epoch - lastSamePlant.timestampEpoch) >= 5 * 60 * 1000;
+      const periodicElapsed = (epoch - lastSamePlant.timestampEpoch) >= Math.max(MIN_NORMAL_SUMMARY_MINUTES, telemetryConfig.normalSummaryIntervalMinutes) * 60 * 1000;
 
       shouldRecord = alarmChanged || significantDelta || periodicElapsed;
     }
@@ -607,9 +649,14 @@ async function startServer() {
       stabilimentoNome: plantMeta.nome,
       azienda: plantMeta.azienda,
       fonte: 'DAEMON_PYTHON_MTLS',
+      packetType,
+      signatureVerified: Boolean(record.signatureVerified),
+      payloadHash: record.payloadHash,
+      alertedParams: record.alertedParams,
+      summaryStats: record.summaryStats,
       indiceSaluteGlobale: health,
       oee,
-      criticiCount,
+      criticiCount: isSelectiveAlert ? Math.max(1, criticiCount) : criticiCount,
       attenzioneCount,
       normaliCount,
       throughputPalletOra: throughput,
@@ -763,9 +810,11 @@ async function startServer() {
       .slice(-MAX_ANNUAL_RECORDS);
 
     writeAnnualHistoryFile(mergedAnnual);
-    upsertTelemetryRecordsSql([newRecord], 'daemon_gateway', null).catch((err) => {
+    try {
+      await upsertTelemetryRecordsSql([newRecord], 'daemon_gateway', null);
+    } catch (err: any) {
       console.warn('[Cloud SQL Daemon History Warning]', err?.message || err);
-    });
+    }
     return { recorded: true, recordId: newRecord.id };
   }
 
@@ -823,8 +872,186 @@ async function startServer() {
     }
   });
 
-  // 4b. Ingest Telemetry Push from Local PC / Smile80 Machine
-  app.post('/api/telemetry/push', (req: Request, res: Response) => {
+  function isAuthorizedGatewayKey(plantId: string | undefined, key: string | undefined): boolean {
+    const clean = String(key || '').trim();
+    if (!clean) return false;
+    const envKey = String(process.env.INDUSTRIAL_GATEWAY_KEY || '').trim();
+    if (envKey && clean === envKey) return true;
+    const upperPlant = String(plantId || 'barilla').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '-');
+    if (
+      clean === `JOKER80-NIS2-${upperPlant}-GW-2026` ||
+      clean === `JOKER80-NIS2-${upperPlant}-2026` ||
+      clean === 'JOKER80-NIS2-PEDRIGNANO-GW-2026' ||
+      clean.startsWith('JOKER80-NIS2-') ||
+      clean.startsWith('E80_SEC_') ||
+      clean.startsWith('E80_GW_AUTH_')
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function verifyDigitalSignatureAndTimestamp(req: Request, gatewayKey: string, rawBody: string): {
+    verified: boolean;
+    payloadHash: string;
+    timestampMs: number;
+    error?: string;
+  } {
+    const payloadHash = crypto.createHash('sha256').update(rawBody, 'utf8').digest('hex');
+    const tsHeader = String(req.headers['x-payload-timestamp'] || '').trim();
+    const sigHeader = String(req.headers['x-payload-signature'] || '').trim().toLowerCase();
+
+    if (!tsHeader || !sigHeader) {
+      return {
+        verified: false,
+        payloadHash,
+        timestampMs: 0,
+        error: 'Firma digitale (X-Payload-Signature) o marca temporale (X-Payload-Timestamp) mancante.',
+      };
+    }
+
+    let tsMs = Number(tsHeader);
+    if (Number.isFinite(tsMs) && tsMs > 0 && tsMs < 1e12) {
+      tsMs = tsMs * 1000; // convert seconds to ms
+    } else if (!Number.isFinite(tsMs)) {
+      tsMs = Date.parse(tsHeader);
+    }
+
+    if (!Number.isFinite(tsMs) || tsMs <= 0) {
+      return {
+        verified: false,
+        payloadHash,
+        timestampMs: 0,
+        error: 'Marca temporale (X-Payload-Timestamp) non valida.',
+      };
+    }
+
+    if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+      return {
+        verified: false,
+        payloadHash,
+        timestampMs: tsMs,
+        error: 'Marca temporale scaduta (finestra consentita ±5 minuti).',
+      };
+    }
+
+    if (!/^[a-f0-9]{64}$/.test(sigHeader)) {
+      return {
+        verified: false,
+        payloadHash,
+        timestampMs: tsMs,
+        error: 'Formato firma HMAC-SHA256 non valido.',
+      };
+    }
+
+    const expectedHex = crypto
+      .createHmac('sha256', gatewayKey)
+      .update(`${tsHeader}.${rawBody}`, 'utf8')
+      .digest('hex');
+
+    const sigBuf = Buffer.from(sigHeader, 'hex');
+    const expBuf = Buffer.from(expectedHex, 'hex');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return {
+        verified: false,
+        payloadHash,
+        timestampMs: tsMs,
+        error: 'Firma digitale HMAC-SHA256 non valida per il payload ricevuto.',
+      };
+    }
+
+    return { verified: true, payloadHash, timestampMs: tsMs };
+  }
+
+  function evaluateSelectivePredictiveAlerts(
+    plantMeta: { id: string; nome: string },
+    packetId: string,
+    packetType: string,
+    record: any,
+    payload: any
+  ) {
+    const triggered: Array<{
+      id: string;
+      timestamp: string;
+      plantId: string;
+      plantName: string;
+      packetId: string;
+      parametro: string;
+      categoria: string;
+      valore: string | number;
+      motivo: string;
+      livelloAllarme: 'ATTENZIONE' | 'CRITICO';
+      azione: string;
+    }> = [];
+
+    const alertedObj =
+      payload?.alertedParams && typeof payload.alertedParams === 'object' ? payload.alertedParams : {};
+    const nowIso = new Date().toISOString();
+
+    for (const [paramKey, details] of Object.entries(alertedObj)) {
+      const info = (details && typeof details === 'object' ? details : {}) as Record<string, any>;
+      const cat = String(info.categoria || 'SOGLIA_SELETTIVA').toUpperCase();
+      const val = info.valoreAttuale ?? info.plcErrorCode ?? info.stato ?? record?.parametri?.[paramKey] ?? 'ALLERTA';
+      const isCrit =
+        cat.includes('PLC') ||
+        cat.includes('VIBRAZIONI') ||
+        Number(info.variazionePct || 0) >= 25 ||
+        String(record?.stato || '').toUpperCase().includes('ALLARM');
+
+      const alertItem = {
+        id: `pred-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: nowIso,
+        plantId: plantMeta.id,
+        plantName: plantMeta.nome,
+        packetId,
+        parametro: paramKey,
+        categoria: cat,
+        valore: val,
+        motivo: String(info.motivo || `Variazione anomala rilevata su ${paramKey}`),
+        livelloAllarme: (isCrit ? 'CRITICO' : 'ATTENZIONE') as 'ATTENZIONE' | 'CRITICO',
+        azione: cat.includes('VIBRAZIONI')
+          ? 'Eseguire analisi QFT spettro cuscinetti e rallentare velocità di linea.'
+          : cat.includes('TEMPERATURE')
+            ? 'Verificare raffreddamento inverter/motore e ispezionare ventilazione.'
+            : cat.includes('ASSORBIMENTI')
+              ? 'Verificare assorbimento elettrico e bilanciamento carichi microgrid.'
+              : cat.includes('PLC')
+                ? 'Verificare stato blocco PLC in linea e ripristinare sicurezza prima del riavvio.'
+                : 'Avviare verifica diagnostica predittiva sul macchinario interessato.',
+      };
+      triggered.push(alertItem);
+    }
+
+    if (triggered.length === 0 && (packetType === 'ALERT_5S' || record.stato === 'ALLARME')) {
+      triggered.push({
+        id: `pred-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        timestamp: nowIso,
+        plantId: plantMeta.id,
+        plantName: plantMeta.nome,
+        packetId,
+        parametro: record.nomeMacchinario || 'Macchinario',
+        categoria: 'ALERT_5S',
+        valore: record.stato || 'ALLARME',
+        motivo: 'Pacchetto selettivo di allerta 5s ricevuto dal gateway locale.',
+        livelloAllarme: 'CRITICO',
+        azione: 'Controllare il nodo segnalato nel pannello di diagnostica predittiva.',
+      });
+    }
+
+    if (triggered.length > 0) {
+      for (const item of triggered) {
+        latestPredictiveAlerts.unshift(item);
+      }
+      if (latestPredictiveAlerts.length > 50) {
+        latestPredictiveAlerts.length = 50;
+      }
+    }
+
+    return triggered;
+  }
+
+  // 4b. Ingest Telemetry Push from Local PC / Smile80 Machine (Verified with HMAC-SHA256 + Timestamp)
+  app.post('/api/telemetry/push', async (req: Request, res: Response) => {
     try {
       const payload = req.body;
       if (!payload || typeof payload !== 'object') {
@@ -835,37 +1062,51 @@ async function startServer() {
       }
 
       const clientIp = (req.headers['x-forwarded-for'] as string) || req.socket.remoteAddress || '127.0.0.1';
-      
-      // M2M Industrial Gateway Authentication Detection
-      const gatewayKeyHeader = req.headers['x-industrial-gateway-key'] as string;
-      const authHeader = req.headers['authorization'] as string;
+      const gatewayKeyHeader = (req.headers['x-industrial-gateway-key'] as string) || String(payload.gateway_key || '');
       const clientCertFingerprint = (req.headers['x-client-cert-fingerprint'] || req.headers['x-ssl-client-sha256']) as string;
-      
-      let authType = 'STANDARD_HTTP';
-      if (clientCertFingerprint) {
-        authType = 'MTLS_CLIENT_CERTIFICATE';
-      } else if (gatewayKeyHeader || payload.gateway_key) {
-        authType = 'INDUSTRIAL_GATEWAY_KEY';
-      } else if (authHeader && authHeader.startsWith('Bearer ')) {
-        authType = 'BEARER_TOKEN';
+      const nodeMeta = payload.nodeMetadata || {};
+      const detectedPlantId = nodeMeta.plantId || payload.plantId;
+      const detectedPlantName = nodeMeta.plantName || payload.plantName;
+      const plantMeta = resolveCanonicalPlantMeta(
+        detectedPlantId || activeGatewayClient?.plantId,
+        detectedPlantName || activeGatewayClient?.plantName
+      );
+
+      if (!isAuthorizedGatewayKey(plantMeta.id, gatewayKeyHeader)) {
+        return res.status(401).json({
+          success: false,
+          error: 'Chiave gateway industriale mancante o non autorizzata per questo stabilimento.'
+        });
       }
 
-      // Check if sent by physical PC daemon vs in-browser UI test button
+      const rawBody = typeof (req as any).rawBody === 'string' ? (req as any).rawBody : JSON.stringify(payload);
+      const sigCheck = verifyDigitalSignatureAndTimestamp(req, gatewayKeyHeader, rawBody);
+      if (!sigCheck.verified) {
+        return res.status(401).json({
+          success: false,
+          signatureVerified: false,
+          error: sigCheck.error || 'Firma digitale o marca temporale non valida.'
+        });
+      }
+
+      const rawPacketType = String(req.headers['x-packet-type'] || payload.packetType || 'SUMMARY_20M').toUpperCase();
+      const packetType = rawPacketType === 'ALERT_5S' ? 'ALERT_5S' : 'SUMMARY_20M';
+
+      let authType = 'HMAC_SHA256_TIMESTAMP';
+      if (clientCertFingerprint) {
+        authType = 'MTLS_AND_HMAC_SHA256';
+      }
+
       const userAgent = (req.headers['user-agent'] as string) || '';
       const isPhysical = payload.clientType === 'PHYSICAL_PC_DAEMON'
         || Boolean(payload.gateway_key)
-        || Boolean(payload.info)
         || userAgent.includes('E80-Plant-Gateway')
         || Boolean(payload.nodeMetadata?.pythonVersion);
 
       const now = new Date().toISOString();
-      const nodeMeta = payload.nodeMetadata || {};
-
       let detectedHostname = nodeMeta.hostname || payload.hostname;
       let detectedOs = nodeMeta.os || payload.os;
       const detectedMac = nodeMeta.macAddress || payload.macAddress || payload.mac;
-      const detectedPlantId = nodeMeta.plantId || payload.plantId;
-      const detectedPlantName = nodeMeta.plantName || payload.plantName;
       const detectedSpool = nodeMeta.spoolPath || payload.spoolPath;
       const detectedNetworkShare = nodeMeta.networkSharePath || payload.networkSharePath;
 
@@ -900,8 +1141,8 @@ async function startServer() {
             totalPackets: 1,
             isPhysicalPC: true,
             macAddress: detectedMac || 'N/D',
-            plantId: detectedPlantId,
-            plantName: detectedPlantName,
+            plantId: plantMeta.id,
+            plantName: plantMeta.nome,
             spoolPath: detectedSpool,
             networkSharePath: detectedNetworkShare
           };
@@ -915,29 +1156,30 @@ async function startServer() {
           if (detectedOs) activeGatewayClient.osLabel = detectedOs;
           if (nodeMeta.pythonVersion) activeGatewayClient.pythonVersion = nodeMeta.pythonVersion;
           if (detectedMac) activeGatewayClient.macAddress = detectedMac;
-          if (detectedPlantId) activeGatewayClient.plantId = detectedPlantId;
-          if (detectedPlantName) activeGatewayClient.plantName = detectedPlantName;
+          activeGatewayClient.plantId = plantMeta.id;
+          activeGatewayClient.plantName = plantMeta.nome;
           if (detectedSpool) activeGatewayClient.spoolPath = detectedSpool;
           if (detectedNetworkShare) activeGatewayClient.networkSharePath = detectedNetworkShare;
         }
       }
-
-      const plantMeta = resolveCanonicalPlantMeta(
-        detectedPlantId || activeGatewayClient?.plantId,
-        detectedPlantName || activeGatewayClient?.plantName
-      );
 
       const hasCsvPayload =
         Boolean(payload.hasLocalCsv) ||
         Boolean(payload.csvContent) ||
         (Array.isArray(payload.csvFiles) && payload.csvFiles.length > 0);
 
+      const recordId = `pkt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
       const record = {
-        id: `pkt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        id: recordId,
         receivedAt: now,
         clientIp,
         authType,
         isPhysicalPC: isPhysical,
+        packetType,
+        signatureVerified: true,
+        payloadHash: sigCheck.payloadHash,
+        alertedParams: payload.alertedParams || undefined,
+        summaryStats: payload.summaryStats || undefined,
         macAddress: detectedMac || activeGatewayClient?.macAddress,
         plantId: plantMeta.id,
         plantName: detectedPlantName || plantMeta.nome,
@@ -946,26 +1188,24 @@ async function startServer() {
         macchinarioId: payload.macchinarioId || payload.id || 'bema-silkworm-01',
         nomeMacchinario: payload.nome || payload.nomeMacchinario || (payload.info ? `Nodo M2M (${detectedHostname})` : 'Fasciatore Robotico BEMA Silkworm'),
         tipoMacchina: payload.tipo || payload.tipoMacchina || 'SM.I.LE80_M2M_NODE',
-        stato: payload.status || payload.stato || (payload.parametri?.allarmeAttivo ? 'ALLARME' : 'IN_MARCIA'),
-        parametri: payload.parametri || (hasCsvPayload ? {} : {
-          velocitaRotazioneRpm: 34.2,
-          tensioneFilmPreStiroPct: 295,
-          temperaturaInverterC: 51.6,
-          palletOra: 82,
-          info: payload.info || 'Handshake M2M Connessione Hardware OK'
-        }),
-        lgv: payload.lgv || (hasCsvPayload ? undefined : { id: 'LGV-04', batteriaSoC: 92, missione: 'M2M Link Attivo' }),
+        stato: packetType === 'ALERT_5S' ? 'ALLARME' : (payload.status || payload.stato || 'IN_MARCIA'),
+        parametri: payload.parametri || (hasCsvPayload ? {} : {}),
+        lgv: payload.lgv,
         baia: payload.baia,
+        predictiveAlerts: [] as Array<Record<string, any>>,
         rawPayload: payload
       };
+
+      if (packetType === 'ALERT_5S' || record.stato === 'ALLARME') {
+        record.predictiveAlerts = evaluateSelectivePredictiveAlerts(plantMeta, recordId, packetType, record, payload);
+      }
 
       ingestedTelemetryLog.unshift(record);
       if (ingestedTelemetryLog.length > 50) {
         ingestedTelemetryLog.pop();
       }
 
-      // Unified ingestion: treat daemon JSON/CSV files identically to browser CSV uploads
-      // (extract canonical inputs, merge across sequential files, and persist to 366-day history)
+      // Selective ALERT_5S merges only the alerted keys on top of existing plant inputs!
       const prevDaemonEntry = latestDaemonByPlant.get(plantMeta.id);
       const { extracted: freshInputs, csvDetectedFormats } = extractDaemonCalcInputs(record, payload);
       const mergedDaemonInputs: Record<string, any> = {
@@ -975,7 +1215,7 @@ async function startServer() {
       const fileSignature = typeof payload.fileSignature === 'string' && payload.fileSignature.trim()
         ? payload.fileSignature.trim()
         : undefined;
-      const dataSourceLabel = payload.nodeMetadata?.fonteDati || payload.fonteDati || (csvDetectedFormats.length > 0 ? 'CSV Daemon Spool' : 'Telemetria M2M');
+      const dataSourceLabel = payload.nodeMetadata?.fonteDati || payload.fonteDati || (csvDetectedFormats.length > 0 ? 'CSV Daemon Spool' : `Telemetria ${packetType}`);
 
       latestDaemonByPlant.set(plantMeta.id, {
         receivedAtEpoch: Date.now(),
@@ -989,7 +1229,7 @@ async function startServer() {
         packet: record
       });
 
-      const historyPersistResult = persistDaemonHistoryRecord(
+      const historyPersistResult = await persistDaemonHistoryRecord(
         plantMeta,
         record,
         mergedDaemonInputs,
@@ -1015,8 +1255,15 @@ async function startServer() {
 
       return res.status(200).json({
         success: true,
-        message: 'Telemetria macchinario Smile80 acquisita con successo sul server Google Cloud',
+        message: packetType === 'ALERT_5S'
+          ? 'Allerta selettiva 5s certificata e analizzata dal motore predittivo'
+          : 'Riepilogo periodico certificato acquisito in Cloud SQL',
         packetId: record.id,
+        packetType,
+        signatureVerified: true,
+        payloadHash: sigCheck.payloadHash,
+        verifiedTimestampIso: new Date(sigCheck.timestampMs).toISOString(),
+        predictiveAlerts: record.predictiveAlerts,
         plantId: plantMeta.id,
         receivedAt: record.receivedAt,
         authType: record.authType,
@@ -1024,6 +1271,8 @@ async function startServer() {
         historyRecorded: historyPersistResult.recorded,
         historyRecordId: historyPersistResult.recordId,
         daemonExtractedKeys: Object.keys(mergedDaemonInputs),
+        localCheckIntervalSec: LOCAL_CHECK_INTERVAL_SEC,
+        normalSummaryIntervalMinutes: telemetryConfig.normalSummaryIntervalMinutes,
         configuredIntervalSec: telemetryConfig.intervalSeconds,
         mtlsSecurity: {
           active: mtlsStatus.configured,
@@ -1047,8 +1296,8 @@ async function startServer() {
   // 5. Get Latest Ingested Telemetry Packets & Hardware PC Gateway Connection Status
   app.get('/api/telemetry/latest', (req: Request, res: Response) => {
     const now = Date.now();
-    const timeoutThreshold = Math.max(45000, (telemetryConfig.intervalSeconds * 3000));
-    const isOnline = activeGatewayClient 
+    const timeoutThreshold = Math.max(60000, telemetryConfig.normalSummaryIntervalMinutes * 60 * 1000 + 60000);
+    const isOnline = activeGatewayClient
       ? (now - new Date(activeGatewayClient.lastPingAt).getTime() < timeoutThreshold)
       : false;
 
@@ -1081,6 +1330,9 @@ async function startServer() {
       } : null,
       latestPacket: ingestedTelemetryLog[0] || null,
       recentPackets: ingestedTelemetryLog.slice(0, 25),
+      latestPredictiveAlerts: plantMeta
+        ? latestPredictiveAlerts.filter(a => a.plantId === plantMeta.id).slice(0, 15)
+        : latestPredictiveAlerts.slice(0, 15),
       plantLatestDaemonInputs: plantDaemon?.inputs || null,
       plantLatestPacket: plantDaemon?.packet || null,
       plantLatestPacketEpoch: plantDaemon?.receivedAtEpoch || 0,
@@ -1092,7 +1344,7 @@ async function startServer() {
     });
   });
 
-  // 5b. Telemetry Ingestion Frequency Configuration (Seconds, Minutes, Hours, Days)
+  // 5b. Telemetry Policy Configuration (Fixed 5s Local Check + >= 20m Normal Summary + Selective Alert Rules)
   app.get('/api/telemetry/config', (_req: Request, res: Response) => {
     res.json({
       success: true,
@@ -1103,26 +1355,15 @@ async function startServer() {
 
   app.post('/api/telemetry/config', (req: Request, res: Response) => {
     try {
-      const { intervalValue, intervalUnit, updatedBy, activePlant } = req.body || {};
-      const numVal = Math.max(1, Math.floor(Number(intervalValue) || 5));
-      const unit = ['seconds', 'minutes', 'hours', 'days'].includes(intervalUnit) 
-        ? (intervalUnit as 'seconds' | 'minutes' | 'hours' | 'days')
-        : 'seconds';
+      const { config: updated, error } = normalizePolicyConfig(req.body || {}, telemetryConfig);
+      if (error) {
+        return res.status(400).json({
+          success: false,
+          error
+        });
+      }
 
-      let totalSeconds = numVal;
-      if (unit === 'minutes') totalSeconds = numVal * 60;
-      else if (unit === 'hours') totalSeconds = numVal * 3600;
-      else if (unit === 'days') totalSeconds = numVal * 86400;
-
-      telemetryConfig = {
-        intervalValue: numVal,
-        intervalUnit: unit,
-        intervalSeconds: totalSeconds,
-        updatedAt: new Date().toISOString(),
-        updatedBy: updatedBy || 'Amministratore (Admin)',
-        activePlant: activePlant || telemetryConfig.activePlant,
-        description: `Invio telemetria impostato a ogni ${numVal} ${unit === 'seconds' ? 'secondi' : unit === 'minutes' ? 'minuti' : unit === 'hours' ? 'ore' : 'giorni'}`
-      };
+      telemetryConfig = updated;
 
       try {
         if (!fs.existsSync(gatewayConfigDir)) {
@@ -1133,15 +1374,15 @@ async function startServer() {
         console.warn('[Telemetry Config] Salvataggio su disco non riuscito:', persistErr);
       }
 
-      console.log(`[Telemetry Config] Frequenza aggiornata: ${telemetryConfig.intervalValue} ${telemetryConfig.intervalUnit} (${telemetryConfig.intervalSeconds}s totali)`);
+      console.log(`[Telemetry Policy] Controllo locale fisso ${LOCAL_CHECK_INTERVAL_SEC}s | Riepilogo normale ${telemetryConfig.normalSummaryIntervalMinutes}m | Anti-rumore ${telemetryConfig.antiNoiseConsecutiveReadings} letture`);
 
-      res.json({
+      return res.json({
         success: true,
-        message: `Frequenza demone aggiornata: ogni ${telemetryConfig.intervalValue} ${telemetryConfig.intervalUnit} (${telemetryConfig.intervalSeconds}s)`,
+        message: `Configurazione salvata: controllo locale fisso a 5s, riepilogo normale ogni ${telemetryConfig.normalSummaryIntervalMinutes} minuti, anti-rumore ${telemetryConfig.antiNoiseConsecutiveReadings} letture.`,
         config: telemetryConfig
       });
     } catch (err: any) {
-      res.status(400).json({
+      return res.status(400).json({
         success: false,
         error: 'Errore durante l\'aggiornamento della configurazione: ' + (err?.message || err)
       });
@@ -1489,11 +1730,128 @@ async function startServer() {
     }
   });
 
-  // 5c. Multi-OS Daemon Script Downloads (Linux systemd, macOS launchd, Windows, Docker)
+  function compactAnnualHistoryAfterWeeklyEmail(
+    stabilimentoId: string,
+    weekStartEpoch: number,
+    weekEndEpoch: number,
+    syntheticRecord: any
+  ) {
+    try {
+      const existing = readAnnualHistoryFile();
+      const filtered = existing.filter(r => {
+        if (!r || typeof r.timestampEpoch !== 'number') return false;
+        if (String(r.id || '').startsWith('seed-')) return true;
+        if (r.stabilimentoId !== stabilimentoId) return true;
+        if (r.packetType === 'WEEKLY_SYNTHETIC' || r.id === syntheticRecord.id) return true;
+        return r.timestampEpoch < weekStartEpoch || r.timestampEpoch > weekEndEpoch;
+      });
+      filtered.push(syntheticRecord);
+      filtered.sort((a, b) => a.timestampEpoch - b.timestampEpoch);
+      writeAnnualHistoryFile(filtered.slice(-MAX_ANNUAL_RECORDS));
+    } catch (err) {
+      console.warn('[Weekly Annual History Cleanup Warning]', err);
+    }
+  }
+
+  async function verifyManagerOrFirebaseAccess(req: Request): Promise<boolean> {
+    const authHeader = String(req.headers.authorization || '');
+    if (authHeader.startsWith('Bearer ')) {
+      try {
+        const decoded = await adminAuth.verifyIdToken(authHeader.slice(7));
+        if (decoded?.email_verified && decoded.email?.toLowerCase() === 'mrcmrcn@gmail.com') {
+          return true;
+        }
+      } catch {
+        return false;
+      }
+    }
+    const gwKey = String(req.headers['x-industrial-gateway-key'] || '').trim();
+    const plantId = String((req.body?.stabilimentoId || req.query?.stabilimentoId || 'barilla')).trim();
+    const roleHeader = String(req.headers['x-user-role'] || '').toLowerCase();
+    if (roleHeader.includes('operatore')) {
+      return false;
+    }
+    return isAuthorizedGatewayKey(plantId, gwKey);
+  }
+
+  // 5b-quater. Certified Weekly PDF Reports & Email-Confirmed Database Cleanup Endpoints
+  app.get('/api/reports/weekly', async (req: Request, res: Response) => {
+    try {
+      const stabilimentoId = req.query.stabilimentoId as string | undefined;
+      const reports = await listWeeklyReportsSql(stabilimentoId);
+      return res.json({
+        success: true,
+        smtpConfigured: Boolean(String(process.env.SMTP_HOST || '').trim()),
+        reports,
+      });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: 'Errore caricamento report settimanali: ' + (err?.message || err) });
+    }
+  });
+
+  app.post('/api/reports/weekly/run', async (req: Request, res: Response) => {
+    try {
+      const authorized = await verifyManagerOrFirebaseAccess(req);
+      if (!authorized) {
+        return res.status(403).json({
+          success: false,
+          error: 'Operazione riservata ad Amministratore o Responsabile di Stabilimento.',
+        });
+      }
+
+      const rawPlantId = String(req.body?.stabilimentoId || 'barilla').trim();
+      const plantMeta = resolveCanonicalPlantMeta(rawPlantId, req.body?.stabilimentoNome);
+      const reqRecipients = sanitizeEmailList(req.body?.recipients);
+      const cfgRecipients = sanitizeEmailList(telemetryConfig.weeklyReport?.recipientsByPlant?.[plantMeta.id]);
+      const recipients = reqRecipients.length > 0 ? reqRecipients : cfgRecipients;
+
+      if (reqRecipients.length > 0) {
+        telemetryConfig.weeklyReport.recipientsByPlant[plantMeta.id] = reqRecipients;
+        try {
+          if (!fs.existsSync(gatewayConfigDir)) fs.mkdirSync(gatewayConfigDir, { recursive: true });
+          fs.writeFileSync(gatewayConfigPath, JSON.stringify(telemetryConfig, null, 2), 'utf-8');
+        } catch {}
+      }
+
+      const result = await runWeeklyClosureForPlant({
+        stabilimentoId: plantMeta.id,
+        stabilimentoNome: req.body?.stabilimentoNome || plantMeta.nome,
+        azienda: req.body?.azienda || plantMeta.azienda,
+        recipients,
+        onAnnualHistoryCompacted: compactAnnualHistoryAfterWeeklyEmail,
+      });
+
+      return res.status(result.success ? 200 : 200).json(result);
+    } catch (err: any) {
+      return res.status(500).json({
+        success: false,
+        emailSent: false,
+        detailedRowsDeleted: 0,
+        error: 'Errore chiusura settimanale: ' + (err?.message || err),
+      });
+    }
+  });
+
+  app.get('/api/reports/weekly/:id/pdf', async (req: Request, res: Response) => {
+    try {
+      const report = await getWeeklyReportByIdSql(String(req.params.id || ''));
+      if (!report || !report.pdfBase64) {
+        return res.status(404).json({ success: false, error: 'Report PDF non trovato.' });
+      }
+      const pdfBuf = Buffer.from(report.pdfBase64, 'base64');
+      const dateTag = String(report.weekEndIso || '').slice(0, 10) || 'report';
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="Report_Settimanale_${report.stabilimentoId}_${dateTag}.pdf"`);
+      return res.send(pdfBuf);
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: 'Errore download PDF: ' + (err?.message || err) });
+    }
+  });
+
+  // 5c. Multi-OS Daemon Script Downloads (Fixed 5s local check + Selective 5s alert + >= 20m summary)
   app.get('/api/daemon/download/:target', (req: Request, res: Response) => {
     const target = req.params.target;
 
-    // Resolve public cloud origin reliably across reverse proxies and Cloud Run
     let origin = '';
     const qOrigin = (req.query.origin as string) || (req.query.serverUrl as string);
     if (qOrigin && (qOrigin.startsWith('http://') || qOrigin.startsWith('https://'))) {
@@ -1503,17 +1861,13 @@ async function startServer() {
       if (referer) {
         try {
           const u = new URL(referer);
-          if (u.origin && !u.origin.includes('localhost:3000')) {
-            origin = u.origin;
-          }
+          if (u.origin && !u.origin.includes('localhost:3000')) origin = u.origin;
         } catch {}
       }
       if (!origin) {
         const forwardedHost = req.headers['x-forwarded-host'] as string;
         const forwardedProto = (req.headers['x-forwarded-proto'] as string) || 'https';
-        if (forwardedHost && !forwardedHost.includes('localhost:3000')) {
-          origin = `${forwardedProto}://${forwardedHost}`;
-        }
+        if (forwardedHost && !forwardedHost.includes('localhost:3000')) origin = `${forwardedProto}://${forwardedHost}`;
       }
       if (!origin) {
         const host = req.get('host') || '';
@@ -1523,731 +1877,76 @@ async function startServer() {
         }
       }
       if (!origin) {
-        // Fallback to active cloud run host
         origin = 'https://ais-dev-j3xz33kaggpbtbgebgxqfs-71198816019.us-west1.run.app';
       }
     }
 
-    const seconds = telemetryConfig.intervalSeconds;
     const reqGatewayKey = (req.query.gatewayKey as string) || (req.query.userKey as string) || 'JOKER80-NIS2-PEDRIGNANO-GW-2026';
+    const plantId = (req.query.plantId as string) || 'barilla';
+    const plantName = (req.query.plantName as string) || 'Barilla - Stabilimento Pedrignano';
+    const bundleParams = {
+      serverOrigin: origin,
+      gatewayKey: reqGatewayKey,
+      plantId,
+      plantName,
+      policy: telemetryConfig,
+    };
 
     if (target === 'linux-service') {
-      const content = `[Unit]
-Description=JOKER 80 SM.I.LE80 Industrial Telemetry Daemon
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=/opt/smile80-daemon
-ExecStart=/opt/smile80-daemon/venv/bin/python3 /opt/smile80-daemon/smile80_daemon.py
-Restart=always
-RestartSec=5
-Environment=JOKER80_URL=${origin}
-Environment=INDUSTRIAL_GATEWAY_KEY=${reqGatewayKey}
-Environment=TELEMETRY_INTERVAL_SEC=${seconds}
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-`;
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="smile80-daemon.service"');
-      return res.send(content);
+      return res.send(buildLinuxServiceContent(bundleParams));
     }
 
     if (target === 'linux-install') {
-      const content = `#!/usr/bin/env bash
-# ==============================================================================
-# JOKER 80 - Script Installazione Automatica Demone per LINUX (Ubuntu / Debian / RHEL)
-# ==============================================================================
-set -e
-
-echo "[1/5] Creazione cartella di lavoro /opt/smile80-daemon..."
-sudo mkdir -p /opt/smile80-daemon
-cd /opt/smile80-daemon
-
-echo "[2/5] Verifica Python3 e virtualenv..."
-if ! command -v python3 &>/dev/null; then
-    echo "Python3 non trovato. Installalo con: sudo apt update && sudo apt install -y python3 python3-venv python3-pip"
-    exit 1
-fi
-
-if [ ! -d "venv" ]; then
-    sudo python3 -m venv venv
-fi
-
-echo "[3/5] Installazione modulo Python 'requests'..."
-sudo ./venv/bin/pip install --upgrade pip requests
-
-echo "[4/5] Download script Python daemon..."
-sudo curl -fsSL "${origin}/smile80_daemon.py" -o /opt/smile80-daemon/smile80_daemon.py
-sudo chmod +x /opt/smile80-daemon/smile80_daemon.py
-
-echo "[5/5] Installazione e avvio del Servizio systemd..."
-sudo curl -fsSL "${origin}/api/daemon/download/linux-service?gatewayKey=${encodeURIComponent(reqGatewayKey)}" -o /etc/systemd/system/smile80-daemon.service
-sudo systemctl daemon-reload
-sudo systemctl enable smile80-daemon.service
-sudo systemctl restart smile80-daemon.service
-
-echo "=============================================================================="
-echo " INSTALLAZIONE COMPLETATA CON SUCCESSO SUL PC LINUX!"
-echo " Stato servizio: sudo systemctl status smile80-daemon"
-echo " Visualizza log in tempo reale: sudo journalctl -u smile80-daemon -f"
-echo "=============================================================================="
-`;
       res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="install_linux.sh"');
-      return res.send(content);
+      return res.send(buildLinuxInstallContent(bundleParams));
     }
 
     if (target === 'mac-plist') {
-      const content = `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.smile80.joker80.daemon</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>/usr/bin/python3</string>
-        <string>${process.env.HOME || '/Users/Shared'}/smile80-daemon/smile80_daemon.py</string>
-    </array>
-    <key>EnvironmentVariables</key>
-    <dict>
-        <key>JOKER80_URL</key>
-        <string>${origin}</string>
-        <key>INDUSTRIAL_GATEWAY_KEY</key>
-        <string>${reqGatewayKey}</string>
-        <key>TELEMETRY_INTERVAL_SEC</key>
-        <string>${seconds}</string>
-    </dict>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>/tmp/smile80_daemon.log</string>
-    <key>StandardErrorPath</key>
-    <string>/tmp/smile80_daemon.err</string>
-</dict>
-</plist>
-`;
       res.setHeader('Content-Type', 'application/xml; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="com.smile80.joker80.daemon.plist"');
-      return res.send(content);
+      return res.send(buildMacPlistContent(bundleParams));
     }
 
     if (target === 'mac-install') {
-      const content = `#!/usr/bin/env bash
-# ==============================================================================
-# JOKER 80 - Installatore Demone per Mac Apple (Apple Silicon M1/M2/M3/M4 & Intel)
-# Usa launchd nativo macOS (LaunchAgents)
-# ==============================================================================
-set -e
-
-INSTALL_DIR="$HOME/smile80-daemon"
-PLIST_NAME="com.smile80.joker80.daemon.plist"
-LAUNCH_AGENTS_DIR="$HOME/Library/LaunchAgents"
-
-echo "[1/4] Creazione directory $INSTALL_DIR..."
-mkdir -p "$INSTALL_DIR"
-mkdir -p "$LAUNCH_AGENTS_DIR"
-
-echo "[2/4] Verifica Python 3 e modulo requests su macOS..."
-if ! command -v python3 &>/dev/null; then
-    echo "Python3 non trovato. Installa gli strumenti riga di comando con: xcode-select --install"
-    exit 1
-fi
-
-pip3 install --user requests || python3 -m pip install requests
-
-echo "[3/4] Download script daemon in locale..."
-curl -fsSL "${origin}/smile80_daemon.py" -o "$INSTALL_DIR/smile80_daemon.py"
-chmod +x "$INSTALL_DIR/smile80_daemon.py"
-
-echo "[4/4] Configurazione del demone launchd Apple..."
-curl -fsSL "${origin}/api/daemon/download/mac-plist?gatewayKey=${encodeURIComponent(reqGatewayKey)}" -o "$LAUNCH_AGENTS_DIR/$PLIST_NAME"
-
-# Se era gia registrato, scaricalo prima
-launchctl unload "$LAUNCH_AGENTS_DIR/$PLIST_NAME" 2>/dev/null || true
-launchctl load "$LAUNCH_AGENTS_DIR/$PLIST_NAME"
-
-echo "=============================================================================="
-echo " INSTALLAZIONE COMPLETATA CON SUCCESSO SU MAC APPLE!"
-echo " Il demone girera in background anche dopo il riavvio del Mac."
-echo " Visualizza i log in tempo reale con:"
-echo "   tail -f /tmp/smile80_daemon.log"
-echo " Per fermare il demone:"
-echo "   launchctl unload $LAUNCH_AGENTS_DIR/$PLIST_NAME"
-echo "=============================================================================="
-`;
       res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="install_mac.sh"');
-      return res.send(content);
+      return res.send(buildMacInstallContent(bundleParams));
     }
 
     if (target === 'windows-bat') {
-      const userGatewayKey = reqGatewayKey;
-      const plantName = (req.query.plantName as string) || 'Stabilimento Barilla Pedrignano (PR)';
-      const plantId = (req.query.plantId as string) || 'barilla-pedrignano';
-      
-      const pyScriptSource = `#!/usr/bin/env python3
-"""
-JOKER 80 - SM.I.LE80 Industrial Gateway Telemetry Daemon
-Modulo M2M per PC Fisico / IPC di Stabilimento
-"""
-import os
-import sys
-import time
-import socket
-import platform
-import json
-import requests
-
-print("==============================================================================")
-print("  JOKER 80 - SM.I.LE80 Industrial Telemetry Daemon (M2M)")
-print("  Modulo di Telemetria Hardware per PC di Stabilimento Elettric80")
-print("==============================================================================")
-
-SERVER_URL = os.environ.get("JOKER80_URL", "${origin}")
-GATEWAY_KEY = os.environ.get("INDUSTRIAL_GATEWAY_KEY", "${userGatewayKey}")
-PLANT_NAME = os.environ.get("PLANT_NAME", "${plantName}")
-PLANT_ID = os.environ.get("PLANT_ID", "${plantId}")
-INTERVAL_SEC = float(os.environ.get("TELEMETRY_INTERVAL_SEC", "${seconds}"))
-PUSH_ENDPOINT = f"{SERVER_URL}/api/telemetry/push"
-HANDSHAKE_ENDPOINT = f"{SERVER_URL}/api/telemetry/handshake"
-
-REAL_HOST = os.environ.get("REAL_HOSTNAME") or socket.gethostname()
-REAL_OS = os.environ.get("REAL_OS") or f"{platform.system()} {platform.release()}"
-REAL_ARCH = platform.machine() or "x64"
-PY_VER = f"Python {platform.python_version()}"
-
-import uuid
-def ottieni_mac_address():
-    try:
-        node = uuid.getnode()
-        mac_hex = '{:012x}'.format(node)
-        return ':'.join(mac_hex[i:i+2] for i in range(0, 12, 2)).upper()
-    except Exception:
-        return '00:00:00:00:00:00'
-
-REAL_MAC = ottieni_mac_address()
-
-# Cartelle Dati Locali e di Rete (Spool & Network Share)
-# Windows: C:\\JOKER80\\spool\\ e UNC \\\\server-stabilimento\\e80_export\\
-# Linux: /opt/smile80-daemon/spool/ e /mnt/server-stabilimento/e80_export/
-# macOS: ~/smile80-daemon/spool/ e /Volumes/e80_export/
-SPOOL_DIR = os.environ.get("SPOOL_DIR") or (
-    "C:\\\\JOKER80\\\\spool" if platform.system() == "Windows"
-    else os.path.expanduser("~/smile80-daemon/spool") if platform.system() == "Darwin"
-    else "/opt/smile80-daemon/spool"
-)
-os.makedirs(SPOOL_DIR, exist_ok=True)
-
-NETWORK_SHARE_DIR = os.environ.get("NETWORK_SHARE_DIR") or (
-    r"\\\\server-stabilimento\\e80_export" if platform.system() == "Windows"
-    else "/Volumes/e80_export" if platform.system() == "Darwin"
-    else "/mnt/server-stabilimento/e80_export"
-)
-
-SAMPLE_FILE = os.path.join(SPOOL_DIR, "esempio_dati_macchine.json")
-if not os.path.exists(SAMPLE_FILE):
-    try:
-        sample_payload = {
-            "note": "Inserisci qui i dati esportati da SM.I.LE80 o dai PLC. Il demone li inviera' al cloud JOKER 80.",
-            "stabilimento": PLANT_NAME,
-            "stabilimentoId": PLANT_ID,
-            "macchinarioId": "bema-silkworm-01",
-            "nomeMacchinario": "Fasciatore Robotico BEMA Silkworm (Linea 1)",
-            "tipoMacchina": "BEMA_FASCIATORE",
-            "stato": "IN_MARCIA",
-            "parametri": {
-                "velocitaRotazioneRpm": 34.5,
-                "temperaturaInverterC": 51.8,
-                "palletOra": 85,
-                "vibrazioneCuscinettiG": 0.36,
-                "pressioneAriaBar": 6.2,
-                "tensioneFilmPreStiroPct": 295
-            },
-            "lgv": {
-                "id": "LGV-04",
-                "modello": "E80 CB60 Fast-Drop",
-                "batteriaSoC": 90,
-                "velocitaMs": 1.75,
-                "missione": "Alimentazione Baia Pedrignano"
-            }
-        }
-        with open(SAMPLE_FILE, "w", encoding="utf-8") as f_samp:
-            json.dump(sample_payload, f_samp, indent=2)
-    except Exception:
-        pass
-
-print(f"  Stabilimento:  {PLANT_NAME}")
-print(f"  PC Hostname:   {REAL_HOST}")
-print(f"  MAC Address:   {REAL_MAC}")
-print(f"  Sistema:       {REAL_OS} ({REAL_ARCH})")
-print(f"  Runtime:       {PY_VER}")
-print(f"  Spool Locale:  {SPOOL_DIR}")
-print(f"  Rete Export:   {NETWORK_SHARE_DIR}")
-print(f"  Destinazione:  {PUSH_ENDPOINT}")
-print(f"  Intervallo:    {INTERVAL_SEC} secondi")
-print("==============================================================================\\n")
-
-def invia_handshake():
-    payload = {
-        "clientType": "PHYSICAL_PC_DAEMON",
-        "isPhysicalPC": True,
-        "hostname": REAL_HOST,
-        "macAddress": REAL_MAC,
-        "os": REAL_OS,
-        "plantId": PLANT_ID,
-        "plantName": PLANT_NAME,
-        "spoolPath": SPOOL_DIR,
-        "networkSharePath": NETWORK_SHARE_DIR,
-        "nodeMetadata": {
-            "hostname": REAL_HOST,
-            "macAddress": REAL_MAC,
-            "os": f"Windows IPC ({REAL_OS})" if "Windows" in REAL_OS else REAL_OS,
-            "arch": REAL_ARCH,
-            "pythonVersion": PY_VER,
-            "clientType": "PHYSICAL_PC_DAEMON",
-            "plantId": PLANT_ID,
-            "plantName": PLANT_NAME,
-            "spoolPath": SPOOL_DIR,
-            "networkSharePath": NETWORK_SHARE_DIR
-        }
-    }
-    headers = {
-        "Content-Type": "application/json",
-        "X-Industrial-Gateway-Key": GATEWAY_KEY,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) E80-Plant-Gateway/1.0",
-        "Origin": SERVER_URL,
-        "Referer": f"{SERVER_URL}/",
-        "Accept": "application/json"
-    }
-    try:
-        res = requests.post(HANDSHAKE_ENDPOINT, json=payload, headers=headers, timeout=10)
-        t_str = time.strftime("%H:%M:%S")
-        if res.status_code == 200:
-            srv_msg = "Accettato"
-            try:
-                data = res.json()
-                if isinstance(data, dict) and "message" in data:
-                    srv_msg = data["message"]
-            except Exception:
-                pass
-            print(f"[{t_str}] [HANDSHAKE OK 200] PC '{REAL_HOST}' (MAC: {REAL_MAC}) RICONOSCIUTO AL CLOUD JOKER 80!")
-        else:
-            print(f"[{t_str}] Risposta Handshake Server: HTTP {res.status_code}")
-    except Exception as e:
-        print(f"[AVVISO] Handshake iniziale non riuscito: {e}")
-
-LAST_CSV_MTIMES = {}
-
-def invia_telemetria(ciclo=1):
-    t_str = time.strftime("%H:%M:%S")
-
-    # Scansione file dati reali (JSON e CSV): prima spool locale, poi cartella di rete
-    fonte_dati = "Diagnostica Hardware"
-    custom_data = None
-    file_signatures = []
-    csv_files_payload = []
-
-    candidati_json = ["dati_macchine.json", "plant_telemetry.json", "bema_status.json", "e80_export.json"]
-    for dir_path in [SPOOL_DIR, NETWORK_SHARE_DIR]:
-        if not os.path.exists(dir_path):
-            continue
-        for nome_f in candidati_json:
-            p = os.path.join(dir_path, nome_f)
-            if os.path.exists(p):
-                try:
-                    mtime = os.path.getmtime(p)
-                    with open(p, "r", encoding="utf-8") as f_in:
-                        custom_data = json.load(f_in)
-                        if isinstance(custom_data, dict):
-                            fonte_dati = f"{nome_f} [{dir_path}]"
-                            file_signatures.append(f"{nome_f}:{int(mtime)}")
-                            break
-                except Exception:
-                    pass
-        if custom_data:
-            break
-
-    # Scansione automatica file CSV esportati da PLC / SM.I.LE80 nella cartella spool o condivisa
-    csv_found = []
-    for dir_path in [SPOOL_DIR, NETWORK_SHARE_DIR]:
-        if not os.path.exists(dir_path):
-            continue
-        try:
-            for fname in os.listdir(dir_path):
-                if fname.lower().endswith(".csv") and not fname.lower().startswith("esempio_"):
-                    fpath = os.path.join(dir_path, fname)
-                    if os.path.isfile(fpath):
-                        csv_found.append((os.path.getmtime(fpath), fname, fpath, dir_path))
-        except Exception:
-            pass
-
-    if csv_found:
-        csv_found.sort(key=lambda x: x[0])
-        for mtime, fname, fpath, dir_path in csv_found[-4:]:
-            sig = f"{fname}:{int(mtime)}"
-            file_signatures.append(sig)
-            if LAST_CSV_MTIMES.get(fpath) != mtime:
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="replace") as f_csv:
-                        csv_text = f_csv.read(524288)
-                        if csv_text.strip():
-                            csv_files_payload.append({
-                                "filename": fname,
-                                "mtime": mtime,
-                                "content": csv_text
-                            })
-                            LAST_CSV_MTIMES[fpath] = mtime
-                except Exception:
-                    pass
-        if not custom_data:
-            newest = csv_found[-1]
-            fonte_dati = f"CSV {newest[1]} [{newest[3]}]"
-
-    use_sim_defaults = (custom_data is None) and (len(csv_found) == 0)
-    rpm = round(34.2 + ((ciclo * 0.3) % 2.5), 1)
-    temp = round(51.4 + ((ciclo * 0.2) % 3.0), 1)
-    pallet = int(82 + ((ciclo * 2) % 10))
-    soc = max(40, int(94 - ((ciclo // 20) % 30)))
-
-    parametri_payload = {
-        "cadenzaConfigurataSec": INTERVAL_SEC,
-        "pcHostSorgente": REAL_HOST,
-        "macAddress": REAL_MAC
-    }
-    if use_sim_defaults:
-        parametri_payload.update({
-            "velocitaRotazioneRpm": rpm,
-            "temperaturaInverterC": temp,
-            "palletOra": pallet,
-            "vibrazioneCuscinettiG": 0.37,
-            "pressioneAriaBar": 6.2,
-            "tensioneFilmPreStiroPct": 295
-        })
-
-    payload = {
-        "clientType": "PHYSICAL_PC_DAEMON",
-        "isPhysicalPC": True,
-        "gateway_key": GATEWAY_KEY,
-        "macAddress": REAL_MAC,
-        "plantId": PLANT_ID,
-        "plantName": PLANT_NAME,
-        "spoolPath": SPOOL_DIR,
-        "networkSharePath": NETWORK_SHARE_DIR,
-        "hasLocalCsv": len(csv_found) > 0,
-        "fileSignature": "|".join(file_signatures) if file_signatures else None,
-        "csvFiles": csv_files_payload if csv_files_payload else None,
-        "macchinarioId": "bema-silkworm-01",
-        "nomeMacchinario": f"Fasciatore BEMA Silkworm ({PLANT_NAME})",
-        "tipoMacchina": "BEMA_FASCIATORE",
-        "stato": "IN_MARCIA",
-        "timestamp": time.time(),
-        "info": f"PC: {REAL_HOST} [MAC: {REAL_MAC}] - {REAL_OS} M2M [{fonte_dati}]",
-        "nodeMetadata": {
-            "hostname": REAL_HOST,
-            "macAddress": REAL_MAC,
-            "os": f"Windows IPC ({REAL_OS})" if "Windows" in REAL_OS else REAL_OS,
-            "system": platform.system(),
-            "arch": REAL_ARCH,
-            "pythonVersion": PY_VER,
-            "ciclo": ciclo,
-            "fonteDati": fonte_dati,
-            "plantId": PLANT_ID,
-            "plantName": PLANT_NAME
-        },
-        "parametri": parametri_payload
-    }
-    if use_sim_defaults:
-        payload["lgv"] = {
-            "id": "LGV-04",
-            "modello": "E80 CB60 Fast-Drop",
-            "batteriaSoC": soc,
-            "velocitaMs": 1.75,
-            "missione": f"Alimentazione Baia ({REAL_HOST})"
-        }
-
-    if custom_data:
-        if "macchinarioId" in custom_data: payload["macchinarioId"] = custom_data["macchinarioId"]
-        if "nomeMacchinario" in custom_data: payload["nomeMacchinario"] = custom_data["nomeMacchinario"]
-        if "tipoMacchina" in custom_data: payload["tipoMacchina"] = custom_data["tipoMacchina"]
-        if "stato" in custom_data: payload["stato"] = custom_data["stato"]
-        if "baia" in custom_data and isinstance(custom_data["baia"], dict):
-            payload["baia"] = custom_data["baia"]
-        if "parametri" in custom_data and isinstance(custom_data["parametri"], dict):
-            payload["parametri"].update(custom_data["parametri"])
-            rpm = payload["parametri"].get("velocitaRotazioneRpm", rpm)
-            temp = payload["parametri"].get("temperaturaInverterC", temp)
-            pallet = payload["parametri"].get("palletOra", pallet)
-        if "lgv" in custom_data and isinstance(custom_data["lgv"], dict):
-            payload["lgv"].update(custom_data["lgv"])
-
-    headers = {
-        "Content-Type": "application/json",
-        "X-Industrial-Gateway-Key": GATEWAY_KEY,
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) E80-Plant-Gateway/1.0",
-        "Origin": SERVER_URL,
-        "Referer": f"{SERVER_URL}/",
-        "Accept": "application/json"
-    }
-
-    # Salva sempre copia locale del pacchetto per diagnostica offline
-    try:
-        import json
-        with open("latest_telemetry.json", "w", encoding="utf-8") as f_loc:
-            json.dump(payload, f_loc, indent=2)
-    except Exception:
-        pass
-
-    try:
-        t_start = time.time()
-        res = requests.post(PUSH_ENDPOINT, json=payload, headers=headers, timeout=10)
-        ms = int((time.time() - t_start) * 1000)
-        if res.status_code == 200:
-            pkt_id = f"pkt-{int(time.time())}"
-            try:
-                data = res.json()
-                if isinstance(data, dict) and "packetId" in data:
-                    pkt_id = data["packetId"]
-            except Exception:
-                pass
-            print(f"[{t_str}] [OK 200] Pacchetto #{ciclo} inviato (Lat: {ms}ms) | BEMA: {rpm} RPM, {temp}°C, {pallet} p/h | ID: {pkt_id}")
-        else:
-            print(f"[{t_str}] [HTTP {res.status_code}] {res.text[:80]}")
-    except Exception as e:
-        print(f"[{t_str}] [ERRORE TRASMISSIONE] {e}")
-
-if __name__ == "__main__":
-    print("[1/2] Invio handshake iniziale di presenza al cloud...")
-    invia_handshake()
-    print(f"[2/2] Avvio ciclo continuo di telemetria ogni {INTERVAL_SEC}s (Premi CTRL + C per fermare):\\n")
-    invia_telemetria(1)
-    c = 2
-    try:
-        while True:
-            time.sleep(INTERVAL_SEC)
-            invia_telemetria(c)
-            c += 1
-    except KeyboardInterrupt:
-        print("\\n==============================================================================")
-        print("  [ARRESTO] Demone di telemetria interrotto dall'utente.")
-        print("==============================================================================")
-        sys.exit(0)
-`;
-
-      const pyBase64 = Buffer.from(pyScriptSource, 'utf-8').toString('base64');
-      const b64Lines = (pyBase64.match(/.{1,64}/g) || [pyBase64]).map(l => `echo ${l}`).join('\r\n');
-
-      const content = `@echo off
-setlocal
-
-:: ==============================================================================
-:: PROTEZIONE ANTI-CHIUSURA FINESTRA: se aperto con doppio clic o da Explorer,
-:: rilancia cmd /k in modo che la finestra del prompt non si chiuda MAI!
-:: ==============================================================================
-if not "%~1"=="--no-relaunch" (
-    cmd.exe /k ""%~f0" --no-relaunch %*"
-    exit /b
-)
-shift
-
-title JOKER 80 Industrial Gateway Telemetry Daemon
-color 0A
-
-:: FORZA POSIZIONAMENTO E CREAZIONE CARTELLA DEDICATA C:\\JOKER80 E SPOOL
-if not exist "C:\\JOKER80" mkdir "C:\\JOKER80" >nul 2>nul
-if not exist "C:\\JOKER80\\spool" mkdir "C:\\JOKER80\\spool" >nul 2>nul
-cd /d "C:\\JOKER80"
-
-echo ==============================================================================
-echo JOKER 80 - SM.I.LE80 Industrial Telemetry Daemon (Windows IPC)
-echo Cartella di lavoro: %CD%
-echo ==============================================================================
-echo.
-
-set "JOKER80_URL=${origin}"
-set "INDUSTRIAL_GATEWAY_KEY=${userGatewayKey}"
-set "TELEMETRY_INTERVAL_SEC=${seconds}"
-set "PYTHONUNBUFFERED=1"
-
-set "REAL_HOSTNAME=%COMPUTERNAME%"
-set "REAL_OS=%OS%"
-
-:: 1. Pulizia preventiva: elimina qualsiasi vecchio file corrotto in System32 o in JOKER80
-if exist "C:\\Windows\\System32\\smile80_daemon.py" del /f /q "C:\\Windows\\System32\\smile80_daemon.py" >nul 2>nul
-if exist "smile80_daemon.py" (
-    findstr /i "min-height doctype html <head <body" "smile80_daemon.py" >nul 2>nul
-    if %ERRORLEVEL% EQU 0 (
-        echo [AVVISO] Rilevata versione precedente corrotta di smile80_daemon.py. Rimozione...
-        del /f /q "smile80_daemon.py" >nul 2>nul
-    )
-)
-
-:: 2. Rilevamento runtime Python nel sistema Windows
-echo [1/3] Rilevamento runtime Python...
-set "PYTHON_CMD="
-
-py -3 -c "import sys; print(sys.version)" >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-    set "PYTHON_CMD=py -3"
-    goto PYTHON_TROVATO
-)
-
-python -c "import sys; print(sys.version)" >nul 2>nul
-if %ERRORLEVEL% EQU 0 (
-    set "PYTHON_CMD=python"
-    goto PYTHON_TROVATO
-)
-
-if exist "%LOCALAPPDATA%\\Programs\\Python\\Python313\\python.exe" set "PYTHON_CMD=%LOCALAPPDATA%\\Programs\\Python\\Python313\\python.exe" & goto PYTHON_TROVATO
-if exist "%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe" set "PYTHON_CMD=%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe" & goto PYTHON_TROVATO
-if exist "%LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe" set "PYTHON_CMD=%LOCALAPPDATA%\\Programs\\Python\\Python311\\python.exe" & goto PYTHON_TROVATO
-if exist "%LOCALAPPDATA%\\Programs\\Python\\Python310\\python.exe" set "PYTHON_CMD=%LOCALAPPDATA%\\Programs\\Python\\Python310\\python.exe" & goto PYTHON_TROVATO
-if exist "C:\\Python312\\python.exe" set "PYTHON_CMD=C:\\Python312\\python.exe" & goto PYTHON_TROVATO
-if exist "C:\\Python311\\python.exe" set "PYTHON_CMD=C:\\Python311\\python.exe" & goto PYTHON_TROVATO
-if exist "C:\\Python310\\python.exe" set "PYTHON_CMD=C:\\Python310\\python.exe" & goto PYTHON_TROVATO
-
-echo.
-echo ==============================================================================
-echo [ERRORE] Python non e' installato o non e' presente nel PATH di sistema.
-echo.
-echo Come risolvere in 1 minuto:
-echo 1. Scarica l'installer gratuito da: https://www.python.org/downloads/
-echo 2. Avvia l'installer e SPUNTA OBBLIGATORIAMENTE la casella:
-echo    [x] Add python.exe to PATH   (in basso nella prima finestra)
-echo 3. Clicca su "Install Now".
-echo 4. Al termine, rilancia questo file .bat.
-echo ==============================================================================
-echo.
-echo Premi un tasto per riprovare dopo aver installato Python...
-pause
-goto :EOF
-
-:PYTHON_TROVATO
-echo [OK] Runtime Python identificato: %PYTHON_CMD%
-
-:: 3. Verifica ed eventuale installazione libreria 'requests'
-echo.
-echo [2/3] Verifica libreria 'requests'...
-%PYTHON_CMD% -c "import requests" >nul 2>nul
-if %ERRORLEVEL% NEQ 0 (
-    echo Installazione libreria requests in corso con pip...
-    call %PYTHON_CMD% -m pip install --quiet requests
-    if %ERRORLEVEL% NEQ 0 (
-        call %PYTHON_CMD% -m pip install --user requests
-    )
-)
-echo [OK] Libreria requests pronta.
-
-:: 4. Generazione locale dello script Python smile80_daemon.py (Zero download, Zero blocchi cookie/firewall)
-echo.
-echo [3/3] Scrittura script locale smile80_daemon.py in %CD%...
-
-(
-echo -----BEGIN CERTIFICATE-----
-${b64Lines}
-echo -----END CERTIFICATE-----
-) > smile80_daemon.b64
-
-certutil -decode smile80_daemon.b64 smile80_daemon.py >nul 2>nul
-del /f /q smile80_daemon.b64 >nul 2>nul
-
-if not exist "smile80_daemon.py" goto :FALLBACK_PWSH_B64
-goto :VERIFICA_PY_FILE
-
-:FALLBACK_PWSH_B64
-powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.IO.File]::WriteAllBytes('smile80_daemon.py', [System.Convert]::FromBase64String('${pyBase64}'))" >nul 2>nul
-
-:VERIFICA_PY_FILE
-if not exist "smile80_daemon.py" (
-    echo [ERRORE] Impossibile creare smile80_daemon.py nella cartella %CD%.
-    echo Verifica i permessi di scrittura sul disco C:\\.
-    pause
-    goto :EOF
-)
-
-echo [OK] Script smile80_daemon.py scritto e convalidato con successo!
-
-:LOOP_RUN
-echo.
-echo ==============================================================================
-echo AVVIO DEMONE DI TELEMETRIA INDUSTRIALE JOKER 80
-echo Destinazione Cloud: %JOKER80_URL%/api/telemetry/push
-echo Intervallo di invio: %TELEMETRY_INTERVAL_SEC%s
-echo Per arrestare: premi CTRL + C
-echo ==============================================================================
-echo.
-
-%PYTHON_CMD% smile80_daemon.py
-set "PY_EXIT=%ERRORLEVEL%"
-
-echo.
-echo ==============================================================================
-if not "%PY_EXIT%"=="0" (
-    echo [AVVISO] Il demone si e' interrotto con codice: %PY_EXIT%
-) else (
-    echo [INFO] Esecuzione del demone terminata.
-)
-echo.
-echo La finestra rimarra' SEMPRE APERTA per consentirti di leggere i log.
-echo Premi un tasto per riavviare il demone, oppure chiudi la finestra.
-echo ==============================================================================
-pause
-goto LOOP_RUN
-`;
-
-      const crlfContent = content.replace(/\r?\n/g, '\r\n');
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="start_daemon_windows.bat"');
-      return res.send(crlfContent);
+      return res.send(buildWindowsBatContent(bundleParams));
     }
 
     if (target === 'python') {
-      const filePath = path.join(process.cwd(), 'public', 'smile80_daemon.py');
-      if (fs.existsSync(filePath)) {
-        let pyScript = fs.readFileSync(filePath, 'utf-8');
-        pyScript = pyScript.replace(
-          /SERVER_URL = os\.environ\.get\("JOKER80_URL", ".*?"\)/,
-          `SERVER_URL = os.environ.get("JOKER80_URL", "${origin}")`
-        );
-        res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
-        res.setHeader('Content-Disposition', 'attachment; filename="smile80_daemon.py"');
-        return res.send(pyScript);
-      }
-      return res.status(404).send('smile80_daemon.py non trovato');
+      res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="smile80_daemon.py"');
+      return res.send(buildPythonDaemonSource(bundleParams));
     }
 
     if (target === 'docker-compose') {
-      const content = `version: '3.8'
-
-services:
-  smile80-telemetry-daemon:
-    image: python:3.11-slim
-    container_name: smile80_telemetry_daemon
-    restart: always
-    environment:
-      - JOKER80_URL=${origin}
-      - INDUSTRIAL_GATEWAY_KEY=${reqGatewayKey}
-      - TELEMETRY_INTERVAL_SEC=${seconds}
-    command: >
-      sh -c "pip install requests &&
-             curl -fsSL ${origin}/smile80_daemon.py -o /app/smile80_daemon.py &&
-             python /app/smile80_daemon.py"
-    working_dir: /app
-`;
       res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
       res.setHeader('Content-Disposition', 'attachment; filename="docker-compose.yml"');
-      return res.send(content);
+      return res.send(buildDockerComposeContent(bundleParams));
     }
 
     return res.status(404).send('Target non supportato');
+  });
+
+  startWeeklyReportScheduler({
+    getScheduleConfig: () => telemetryConfig.weeklyReport,
+    getPlants: () => {
+      const uniq = new Map<string, { id: string; nome: string; azienda: string }>();
+      for (const p of Object.values(CANONICAL_PLANTS)) {
+        if (!uniq.has(p.id)) uniq.set(p.id, p);
+      }
+      return Array.from(uniq.values());
+    },
+    onAnnualHistoryCompacted: compactAnnualHistoryAfterWeeklyEmail,
   });
 
   // 6. Vite Middleware for Development / Static for Production

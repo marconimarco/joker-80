@@ -63,6 +63,7 @@ import {
 } from '../services/plantAutoDiscovery';
 import { DaemonFrequencyPanel } from './DaemonFrequencyPanel';
 import { PLANT_MACHINERY_NODES } from '../data/plantNodeCalculations';
+import { signTelemetryPayloadBrowser } from '../utils/telemetrySigner';
 import { 
   getPlantActiveNodeKeys,
   buildDefaultMachineForNode,
@@ -300,10 +301,50 @@ export const AdminControlPanel: React.FC<Props> = ({
         };
       }
 
+      const packetType = tipo === 'allarme' ? 'ALERT_5S' : 'SUMMARY_20M';
+      const enrichedPayload = {
+        ...samplePayload,
+        packetType,
+        plantId: activeTenant?.id || 'barilla',
+        plantName: activeTenant?.nome || 'Stabilimento',
+        ...(tipo === 'allarme'
+          ? {
+              alertedParams: {
+                temperaturaInverterC: {
+                  categoria: 'TEMPERATURE_MOTORI',
+                  valoreAttuale: 68.4,
+                  mediaRecente: 51.6,
+                  variazionePct: 32.6,
+                  lettureConsecutive: 2,
+                  motivo: 'Sovratemperatura inverter / rottura film BEMA',
+                },
+                vibrazioneCuscinettiG: {
+                  categoria: 'VIBRAZIONI_MECCANICHE',
+                  valoreAttuale: 1.85,
+                  mediaRecente: 0.37,
+                  variazionePct: 400,
+                  lettureConsecutive: 2,
+                  motivo: 'Picco vibrazioni meccaniche cuscinetti BEMA',
+                },
+              },
+            }
+          : {}),
+      };
+      const gwKey =
+        activeTenant?.wmsApiKey ||
+        `JOKER80-NIS2-${(activeTenant?.id || 'PEDRIGNANO').toUpperCase()}-GW-2026`;
+      const signed = await signTelemetryPayloadBrowser(enrichedPayload, gwKey);
+
       const res = await fetch('/api/telemetry/push', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(samplePayload)
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Industrial-Gateway-Key': gwKey,
+          'X-Payload-Timestamp': signed.timestamp,
+          'X-Payload-Signature': signed.signature,
+          'X-Packet-Type': packetType,
+        },
+        body: signed.rawBody,
       });
       let data: any = null;
       try {
@@ -380,10 +421,28 @@ export const AdminControlPanel: React.FC<Props> = ({
       };
 
       try {
+        const gwKey =
+          activeTenant?.wmsApiKey ||
+          `JOKER80-NIS2-${(activeTenant?.id || 'PEDRIGNANO').toUpperCase()}-GW-2026`;
+        const signed = await signTelemetryPayloadBrowser(
+          {
+            ...payload,
+            packetType: 'SUMMARY_20M',
+            plantId: activeTenant?.id || 'barilla',
+            plantName: activeTenant?.nome || 'Stabilimento',
+          },
+          gwKey
+        );
         const res = await fetch('/api/telemetry/push', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload)
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Industrial-Gateway-Key': gwKey,
+            'X-Payload-Timestamp': signed.timestamp,
+            'X-Payload-Signature': signed.signature,
+            'X-Packet-Type': 'SUMMARY_20M',
+          },
+          body: signed.rawBody,
         });
         if (res.ok) {
           const rLatest = await fetch('/api/telemetry/latest');
@@ -422,10 +481,33 @@ export const AdminControlPanel: React.FC<Props> = ({
         }
       }
 
+      const packetType =
+        String(parsed?.packetType || parsed?.stato || '').toUpperCase().includes('ALLARM')
+          ? 'ALERT_5S'
+          : 'SUMMARY_20M';
+      const gwKey =
+        activeTenant?.wmsApiKey ||
+        `JOKER80-NIS2-${(activeTenant?.id || 'PEDRIGNANO').toUpperCase()}-GW-2026`;
+      const signed = await signTelemetryPayloadBrowser(
+        {
+          ...parsed,
+          packetType,
+          plantId: parsed?.plantId || activeTenant?.id || 'barilla',
+          plantName: parsed?.plantName || activeTenant?.nome || 'Stabilimento',
+        },
+        gwKey
+      );
+
       const res = await fetch('/api/telemetry/push', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(parsed)
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Industrial-Gateway-Key': gwKey,
+          'X-Payload-Timestamp': signed.timestamp,
+          'X-Payload-Signature': signed.signature,
+          'X-Packet-Type': packetType,
+        },
+        body: signed.rawBody,
       });
       let data: any = null;
       try {
@@ -4016,8 +4098,13 @@ export const AdminControlPanel: React.FC<Props> = ({
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                               isAlarm ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40' : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
                             }`}>
-                              {pkt.stato || 'ONLINE'}
+                              {pkt.packetType || pkt.stato || 'ONLINE'}
                             </span>
+                            {pkt.signatureVerified && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                                ✓ HMAC Verificata
+                              </span>
+                            )}
                             {pkt.isPhysicalPC ? (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                                 💻 PC FISICO

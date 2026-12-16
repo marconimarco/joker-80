@@ -206,6 +206,57 @@ export default function App() {
     }
   }, []);
 
+  // Live listener & fast check for selective 5s daemon alerts across all auth modes
+  const lastDaemonPacketEpochRef = useRef<number>(0);
+  useEffect(() => {
+    if (!currentUser || !activeTenant?.id) return;
+
+    const checkLiveAlerts = async (forceScan = false) => {
+      try {
+        const res = await fetch(`/api/telemetry/latest?stabilimentoId=${encodeURIComponent(activeTenant.id)}`);
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) return;
+        const d = await res.json();
+        const epoch = Number(d?.plantLatestPacketEpoch || 0);
+        const isNewPacket = epoch > 0 && epoch !== lastDaemonPacketEpochRef.current;
+        if (isNewPacket || forceScan) {
+          if (epoch > 0) lastDaemonPacketEpochRef.current = epoch;
+          if (d?.plantLatestDaemonInputs && Object.keys(d.plantLatestDaemonInputs).length > 0) {
+            try {
+              localStorage.setItem(
+                `joker_custom_telemetry_${activeTenant.id}`,
+                JSON.stringify(d.plantLatestDaemonInputs)
+              );
+            } catch {}
+          }
+          await PlantTelemetryHistoryService.syncFromServer().catch(() => {});
+          if (d?.plantLatestPacket?.packetType === 'ALERT_5S' || forceScan) {
+            void runAutoTelemetryScan(activeTenant, 'DAEMON_PYTHON_MTLS');
+          }
+        }
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    const handleAlertEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail?.tenantId || detail.tenantId === activeTenant.id) {
+        void checkLiveAlerts(true);
+      }
+    };
+
+    window.addEventListener('telemetry-alert-received', handleAlertEvent);
+    const interval = setInterval(() => {
+      void checkLiveAlerts(false);
+    }, 5000);
+
+    return () => {
+      window.removeEventListener('telemetry-alert-received', handleAlertEvent);
+      clearInterval(interval);
+    };
+  }, [currentUser, activeTenant, runAutoTelemetryScan]);
+
   // Safe handler to select tenant, clear obsolete summaries immediately and trigger scan
   const handleSelectTenant = useCallback((tenant: FactoryTenant) => {
     activeTenantIdRef.current = tenant.id;
