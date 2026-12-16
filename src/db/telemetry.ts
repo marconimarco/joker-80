@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, gte, inArray, lt, lte, ne, notLike, or } from 'drizzle-orm';
 import { db } from './index.ts';
+import { ensureDatabaseReady } from './neonSchemaInit.ts';
 import { plantOverrides, telemetryRecords, weeklyReports } from './schema.ts';
 import { finiteOr } from '../utils/inputParser.ts';
 
@@ -188,6 +189,7 @@ export async function upsertTelemetryRecordsSql(
   }
 
   try {
+    await ensureDatabaseReady();
     let inserted = 0;
     for (const rec of records) {
       if (!rec || !rec.id || String(rec.id).startsWith('seed-')) continue;
@@ -248,6 +250,7 @@ export async function upsertTelemetryRecordsSql(
 
 export async function listTelemetryRecordsSql(ownerUid: string, stabilimentoId?: string) {
   try {
+    await ensureDatabaseReady();
     const scopeFilter = or(
       eq(telemetryRecords.ownerUid, ownerUid),
       eq(telemetryRecords.ownerUid, 'daemon_gateway')
@@ -278,6 +281,7 @@ export async function pruneTelemetryRecordsSql(
   maxAgeDays: number
 ): Promise<{ deletedCount: number }> {
   try {
+    await ensureDatabaseReady();
     const days = Math.max(1, Math.floor(maxAgeDays));
     const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
     const scopeFilter = or(
@@ -309,6 +313,7 @@ export async function compactTelemetryRecordsSql(
   olderThanDays = 90
 ): Promise<{ removedCount: number; createdCount: number }> {
   try {
+    await ensureDatabaseReady();
     const days = Math.max(1, Math.floor(olderThanDays));
     const cutoffEpoch = Date.now() - days * 24 * 3600 * 1000;
     const scopeFilter = or(
@@ -444,6 +449,7 @@ export async function upsertPlantOverrideSql(params: {
   inputsMap: Record<string, any>;
 }): Promise<void> {
   try {
+    await ensureDatabaseReady();
     const cleanPlant = sanitizePlantId(params.stabilimentoId);
     const id = sanitizeId(`${params.ownerUid}_${cleanPlant}`, 'ov');
     const boundedFiles = (Array.isArray(params.fileNames) ? params.fileNames : [])
@@ -488,6 +494,7 @@ export async function getPlantOverrideSql(
   sourceLabel: string;
 } | null> {
   try {
+    await ensureDatabaseReady();
     const cleanPlant = sanitizePlantId(stabilimentoId);
     const userOvId = sanitizeId(`${ownerUid}_${cleanPlant}`, 'ov');
     const daemonOvId = sanitizeId(`daemon_gateway_${cleanPlant}`, 'ov');
@@ -527,6 +534,7 @@ export async function deletePlantOverrideSql(
   stabilimentoId: string
 ): Promise<void> {
   try {
+    await ensureDatabaseReady();
     const cleanPlant = sanitizePlantId(stabilimentoId);
     const userOvId = sanitizeId(`${ownerUid}_${cleanPlant}`, 'ov');
     const daemonOvId = sanitizeId(`daemon_gateway_${cleanPlant}`, 'ov');
@@ -590,6 +598,7 @@ export async function aggregateWeeklyPlantDataSql(
   weekEndEpoch: number,
   fallbackMeta?: { stabilimentoNome?: string; azienda?: string }
 ): Promise<WeeklyPlantAggregation> {
+  await ensureDatabaseReady();
   const cleanPlant = sanitizePlantId(stabilimentoId);
   const rows = await db
     .select()
@@ -757,6 +766,7 @@ export async function saveWeeklyReportSql(entry: {
   detailedRowsDeleted: number;
   syntheticRecordId?: string | null;
 }) {
+  await ensureDatabaseReady();
   await db
     .insert(weeklyReports)
     .values({
@@ -814,6 +824,7 @@ export async function finalizeWeeklyCleanupAfterEmailSql(params: {
     );
   }
 
+  await ensureDatabaseReady();
   const agg = params.aggregation;
   const cleanPlant = sanitizePlantId(agg.stabilimentoId);
   const yyyymmdd = agg.weekEndIso.slice(0, 10).replace(/-/g, '');
@@ -955,6 +966,7 @@ export async function finalizeWeeklyCleanupAfterEmailSql(params: {
 }
 
 export async function listWeeklyReportsSql(stabilimentoId?: string) {
+  await ensureDatabaseReady();
   const rows =
     stabilimentoId && stabilimentoId !== 'all'
       ? await db
@@ -1013,6 +1025,7 @@ export async function listWeeklyReportsSql(stabilimentoId?: string) {
 }
 
 export async function getWeeklyReportByIdSql(reportId: string) {
+  await ensureDatabaseReady();
   const rows = await db
     .select()
     .from(weeklyReports)
@@ -1025,6 +1038,7 @@ export async function hasClosedWeeklyReportSql(
   stabilimentoId: string,
   weekEndDateIsoPrefix: string
 ): Promise<boolean> {
+  await ensureDatabaseReady();
   const rows = await db
     .select({ id: weeklyReports.id, weekEndIso: weeklyReports.weekEndIso, emailSent: weeklyReports.emailSent })
     .from(weeklyReports)

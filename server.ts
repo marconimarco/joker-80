@@ -10,6 +10,7 @@ import { parsePlantCsvContent } from './src/utils/csvTelemetryParser';
 import { INDUSTRIAL_THRESHOLDS } from './src/data/industrialThresholds';
 import { finiteOr, parseFlexibleInput } from './src/utils/inputParser';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { getActiveDatabaseProvider } from './src/db/index.ts';
 import { getOrCreateUser } from './src/db/users.ts';
 import {
   compactTelemetryRecordsSql,
@@ -107,6 +108,7 @@ async function startServer() {
     res.json({
       status: 'ok',
       service: 'JOKER 80 Quantum Control Panel Backend',
+      databaseProvider: getActiveDatabaseProvider(),
       timestamp: new Date().toISOString()
     });
   });

@@ -1,5 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { db } from './index.ts';
+import { ensureDatabaseReady } from './neonSchemaInit.ts';
 import { users } from './schema.ts';
 
 const ADMIN_BOOTSTRAP_EMAIL = 'mrcmrcn@gmail.com';
@@ -17,6 +18,7 @@ export async function getOrCreateUser(
   const assignedRole = cleanEmail.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL ? 'admin' : 'operator';
 
   try {
+    await ensureDatabaseReady();
     const result = await db
       .insert(users)
       .values({
