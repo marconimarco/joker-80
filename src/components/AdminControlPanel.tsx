@@ -74,11 +74,9 @@ import {
   addMachineToPlant,
   removeMachineFromPlant
 } from '../utils/plantTopologyUtils';
-import { 
-  E80_MACHINERY_CATALOG, 
-  getE80MachineryByType, 
-  mapMachineTipoToNodeKey 
-} from '../data/e80MachineryCatalog';
+import { mapMachineTipoToNodeKey } from '../data/e80MachineryCatalog';
+import { GuidedMachinerySelectorModal } from './GuidedMachinerySelectorModal';
+import { EncyclopediaMachineModel } from '../data/industrialEncyclopedia';
 
 interface Props {
   tenants: FactoryTenant[];
@@ -716,11 +714,6 @@ export const AdminControlPanel: React.FC<Props> = ({
   // Modal State for adding an individual machine in Tab Topology or in Form
   const [isAddMachineModalOpen, setIsAddMachineModalOpen] = useState(false);
   const [addMachineTarget, setAddMachineTarget] = useState<'form' | 'activePlant'>('activePlant');
-  const [newMachineNome, setNewMachineNome] = useState('');
-  const [newMachineTipo, setNewMachineTipo] = useState<MachineAsset['tipo']>('BEMA_FASCIATORE');
-  const [newMachineReparto, setNewMachineReparto] = useState('Fine Linea Confezionamento (ECS)');
-  const [newMachinePlcTag, setNewMachinePlcTag] = useState('');
-  const [newMachineStato, setNewMachineStato] = useState<MachineAsset['stato']>('IN_MARCIA');
 
   // Quick feedback toast in topology
   const [topologyToast, setTopologyToast] = useState<string | null>(null);
@@ -776,44 +769,63 @@ export const AdminControlPanel: React.FC<Props> = ({
     showTopologyToast(`Macchinario "${mac?.nome || machineId}" rimosso dal Digital Twin`);
   };
 
-  // Add single machine submit
-  const handleSaveNewMachine = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMachineNome.trim()) return;
-
-    const newMachine: MachineAsset = {
-      id: `M-CUSTOM-${Date.now().toString(36).toUpperCase()}`,
-      nome: newMachineNome.trim(),
-      tipo: newMachineTipo,
-      reparto: newMachineReparto.trim() || 'Reparto Operativo',
-      plcTag: newMachinePlcTag.trim() || `PLC_${newMachineTipo}_${Date.now().toString().slice(-4)}`,
-      stato: newMachineStato,
-      telemetria: {
-        stato_comunicazione: 'ONLINE',
-        ultimo_aggiornamento: 'Adesso'
-      }
-    };
-
+  // Add single machine from Guided 4-Step Encyclopedia Selector (supports multi-plant within same company)
+  const handleConfirmGuidedMachine = ({
+    model,
+    machine,
+    targetTenantIds
+  }: {
+    model: EncyclopediaMachineModel;
+    machine: MachineAsset;
+    targetTenantIds: string[];
+  }) => {
     if (addMachineTarget === 'form') {
-      setPlantCustomMachines(prev => [...prev, newMachine]);
-      const targetNodeKey = mapMachineTipoToNodeKey(newMachineTipo, newMachineNome);
-      const matchingNode = PLANT_MACHINERY_NODES.find(n => n.key === targetNodeKey);
+      setPlantCustomMachines(prev => [...prev, machine]);
+      const matchingNode = PLANT_MACHINERY_NODES.find(n => n.key === model.associatedNodeKey);
       if (matchingNode && !plantMachineryNodes.includes(matchingNode.key)) {
         setPlantMachineryNodes(prev => [...prev, matchingNode.key]);
       }
-      showTopologyToast(`Macchinario "${newMachine.nome}" aggiunto al modulo stabilimento`);
-    } else {
-      const updatedTenant = addMachineToPlant(activeTenant, newMachine);
-      AuthStorage.updateTenant(updatedTenant);
-      const all = AuthStorage.getTenants();
-      onUpdateTenants(all);
-      onSelectTenant(updatedTenant);
-      showTopologyToast(`Macchinario "${newMachine.nome}" aggiunto al Digital Twin di ${activeTenant.nome}`);
+      showTopologyToast(`Nodo ${model.id} ("${machine.nome}") aggiunto al modulo stabilimento`);
+      return;
     }
 
-    setNewMachineNome('');
-    setNewMachinePlcTag('');
-    setIsAddMachineModalOpen(false);
+    const idsToUpdate = targetTenantIds.length > 0 ? targetTenantIds : [activeTenant.id];
+    let updatedActiveTenant: FactoryTenant | null = null;
+    let updatedCount = 0;
+
+    idsToUpdate.forEach((tid, idx) => {
+      const targetPlant = tenants.find(t => t.id === tid);
+      if (!targetPlant) return;
+      const prefix = (targetPlant.id || targetPlant.nome || 'PLT')
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, '')
+        .slice(0, 6);
+      const uniqueMachine: MachineAsset =
+        idx === 0
+          ? machine
+          : {
+              ...machine,
+              id: `M-${prefix}-${model.id}-${Date.now().toString(36).toUpperCase().slice(-4)}-${idx}`
+            };
+      const updatedPlant = addMachineToPlant(targetPlant, uniqueMachine);
+      AuthStorage.updateTenant(updatedPlant);
+      updatedCount++;
+      if (targetPlant.id === activeTenant.id) {
+        updatedActiveTenant = updatedPlant;
+      }
+    });
+
+    const all = AuthStorage.getTenants();
+    onUpdateTenants(all);
+    if (updatedActiveTenant) {
+      onSelectTenant(updatedActiveTenant);
+    }
+
+    showTopologyToast(
+      updatedCount > 1
+        ? `${model.id} ("${machine.nome}") registrato su ${updatedCount} stabilimenti della società`
+        : `${model.id} ("${machine.nome}") registrato nel Digital Twin di ${activeTenant.nome}`
+    );
   };
 
   // Feedback notifications
@@ -1405,7 +1417,7 @@ export const AdminControlPanel: React.FC<Props> = ({
             <p className="text-xs text-slate-300/90 font-mono leading-relaxed max-w-4xl">
               {isResponsabile 
                 ? `Gestione stabilimenti, aggiunta/rimozione nodi e macchinari, e abilitazione operatori per la società ${currentUser.azienda || activeTenant.azienda}.`
-                : 'Pannello Amministratore: gestione multi-società, aggiunta/rimozione nodi e macchinari Elettric80, creazione stabilimenti e abilitazione operatori.'}
+                : 'Pannello Amministratore: gestione multi-società, selezione guidata macchinari e nodi industriali (G1–G4), creazione stabilimenti e abilitazione operatori.'}
             </p>
           </div>
         </div>
@@ -2268,12 +2280,12 @@ export const AdminControlPanel: React.FC<Props> = ({
                   />
                 </div>
 
-                {/* 8. Nodi & Macchinari Elettric80 dello Stabilimento */}
+                {/* 8. Nodi & Macchinari Industriali dello Stabilimento */}
                 <div className="space-y-3 pt-3 border-t border-slate-800">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <label className="text-slate-300 flex items-center gap-1.5 font-bold">
                       <Boxes className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>8. Nodi & Macchinari Elettric80 ({plantMachineryNodes.length}/{PLANT_MACHINERY_NODES.length} nodi attivi)</span>
+                      <span>8. Nodi & Macchinari Industriali ({plantMachineryNodes.length}/{PLANT_MACHINERY_NODES.length} macro-nodi attivi)</span>
                     </label>
                     <div className="flex items-center gap-2 text-[10px] font-mono">
                       <button
@@ -2300,7 +2312,7 @@ export const AdminControlPanel: React.FC<Props> = ({
                     </div>
                   </div>
                   <p className="text-[10px] text-slate-500 font-mono">
-                    Seleziona quali macro-nodi Elettric80/SM.I.LE80 sono installati in questo stabilimento. Ciascun nodo abilita automaticamente i calcoli diagnostici dedicati.
+                    Attiva i macro-nodi d'impianto o usa il selettore guidato a 4 step per inserire macchinari, robot, PLC, veicoli AGV/LGV e software di qualsiasi costruttore.
                   </p>
 
                   {/* 8 Macro-Nodi Selector */}
@@ -2351,30 +2363,25 @@ export const AdminControlPanel: React.FC<Props> = ({
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <span className="text-[11px] font-bold text-slate-300 flex items-center gap-1.5">
                         <Cpu className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Macchinari & Sensori Fisici ({plantCustomMachines.length} macchine configurate)</span>
+                        <span>Macchinari, Robot, PLC & Nodi ({plantCustomMachines.length} configurati)</span>
                       </span>
                       <button
                         type="button"
                         onClick={() => {
                           setAddMachineTarget('form');
-                          const def = E80_MACHINERY_CATALOG[0];
-                          setNewMachineTipo(def.tipo);
-                          setNewMachineNome(def.defaultNome);
-                          setNewMachineReparto(def.defaultReparto);
-                          setNewMachinePlcTag(def.defaultPlcTag);
                           setIsAddMachineModalOpen(true);
                         }}
                         className="px-2.5 py-1 rounded-lg bg-cyan-600/30 hover:bg-cyan-600/50 text-cyan-300 border border-cyan-500/50 text-[10px] font-mono font-bold flex items-center gap-1 cursor-pointer transition-colors"
                       >
                         <Plus className="w-3 h-3" />
-                        <span>Aggiungi Macchinario / Nodo</span>
+                        <span>Selettore Guidato Macchinario / Nodo</span>
                       </button>
                     </div>
 
-                    <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1 custom-scrollbar">
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1 custom-scrollbar">
                       {plantCustomMachines.length === 0 ? (
                         <div className="text-[10px] text-slate-500 p-2 text-center">
-                          Nessun macchinario specifico presente. Seleziona almeno un nodo sopra o aggiungi una macchina manuale.
+                          Nessun macchinario specifico presente. Seleziona almeno un nodo sopra o usa il selettore guidato a 4 step.
                         </div>
                       ) : (
                         plantCustomMachines.map((mac, mIdx) => (
@@ -2383,10 +2390,17 @@ export const AdminControlPanel: React.FC<Props> = ({
                             className="p-2 rounded-lg bg-slate-900 border border-slate-800/80 flex items-center justify-between gap-2 text-[11px] font-mono"
                           >
                             <div className="min-w-0">
-                              <span className="font-bold text-slate-200 block truncate">{mac.nome}</span>
-                              <div className="flex items-center gap-2 text-[10px] text-slate-500">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {mac.encyclopediaId && (
+                                  <span className="text-[10px] text-cyan-300 font-semibold">{mac.encyclopediaId}</span>
+                                )}
+                                <span className="font-bold text-slate-200 truncate">{mac.nome}</span>
+                              </div>
+                              <div className="flex items-center gap-2 text-[10px] text-slate-500 flex-wrap">
+                                {mac.manufacturer && <span className="text-slate-300">{mac.manufacturer}</span>}
+                                {mac.manufacturer && <span aria-hidden="true">·</span>}
                                 <span>{mac.reparto}</span>
-                                <span>•</span>
+                                <span aria-hidden="true">·</span>
                                 <code className="text-cyan-400">{mac.plcTag}</code>
                               </div>
                             </div>
@@ -2712,7 +2726,7 @@ export const AdminControlPanel: React.FC<Props> = ({
                       <li>• <strong className="text-slate-200">Baie di Carico</strong>: Banchine robotizzate per carico camion.</li>
                     </ul>
                     <div className="p-2.5 rounded-xl bg-cyan-950/30 border border-cyan-500/30 text-[11px] text-cyan-200 mt-2">
-                      💡 <strong>Filtro Dinamico 21 Calcoli:</strong> Il Catalogo Quantistico e il Chat Terminal mostrano esclusivamente i calcoli supportati dai nodi presenti nello stabilimento attivo.
+                      💡 <strong>Filtro Dinamico 27 Calcoli:</strong> Il Catalogo Quantistico e il Chat Terminal mostrano esclusivamente i calcoli supportati dai nodi presenti nello stabilimento attivo.
                     </div>
                   </div>
 
@@ -2928,7 +2942,7 @@ export const AdminControlPanel: React.FC<Props> = ({
                   <div>
                     <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
                       <Cpu className="w-4 h-4 text-emerald-400" />
-                      Tipologie di Macchinari Elettric80 nello Stabilimento ({activeKeys.length}/{PLANT_MACHINERY_NODES.length} attive)
+                      Tipologie di Nodi & Macchinari nello Stabilimento ({activeKeys.length}/{PLANT_MACHINERY_NODES.length} attive)
                     </h4>
                     <p className="text-[11px] font-mono text-slate-400 mt-0.5">
                       Attiva o rimuovi un'intera famiglia di macchinari per lo stabilimento selezionato. Quelle in verde sono installate (puoi rimuoverle); quelle grigie sono assenti (puoi aggiungerle).
@@ -3019,11 +3033,6 @@ export const AdminControlPanel: React.FC<Props> = ({
                 type="button"
                 onClick={() => {
                   setAddMachineTarget('activePlant');
-                  const def = E80_MACHINERY_CATALOG[0];
-                  setNewMachineTipo(def.tipo);
-                  setNewMachineNome(def.defaultNome);
-                  setNewMachineReparto(def.defaultReparto);
-                  setNewMachinePlcTag(def.defaultPlcTag);
                   setIsAddMachineModalOpen(true);
                 }}
                 className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-cyan-600/20 transition-all cursor-pointer self-start sm:self-auto"
@@ -3051,7 +3060,14 @@ export const AdminControlPanel: React.FC<Props> = ({
                   >
                     <div className="space-y-2">
                       <div className="flex items-start justify-between gap-2">
-                        <span className="font-bold text-slate-100 truncate flex-1">{mac.nome}</span>
+                        <div className="min-w-0 flex-1">
+                          {mac.encyclopediaId && (
+                            <div className="text-[10px] text-cyan-300 font-semibold tabular-nums">
+                              {mac.encyclopediaId}
+                            </div>
+                          )}
+                          <span className="font-bold text-slate-100 block truncate">{mac.nome}</span>
+                        </div>
                         <div className="flex items-center gap-1.5 shrink-0">
                           <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                             {mac.stato}
@@ -3068,13 +3084,32 @@ export const AdminControlPanel: React.FC<Props> = ({
                         </div>
                       </div>
 
+                      {(mac.manufacturer || mac.nodeType) && (
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                          {mac.manufacturer && <span className="text-slate-200 font-semibold">{mac.manufacturer}</span>}
+                          {mac.country && <span>({mac.country})</span>}
+                          {mac.nodeType && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-cyan-400">{mac.nodeType}</span>
+                            </>
+                          )}
+                        </div>
+                      )}
+
                       <div className="text-[11px] text-slate-400">
                         Reparto: <span className="text-slate-300">{mac.reparto}</span>
                       </div>
 
-                      <div className="text-[10px] text-amber-300/90 flex items-center gap-1">
+                      <div className="text-[10px] text-amber-300/90 flex items-center gap-1 flex-wrap">
                         <span>PLC Tag:</span> <code className="bg-slate-900 px-1 py-0.5 rounded">{mac.plcTag}</code>
                       </div>
+
+                      {mac.templateCsv && (
+                        <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                          <span>CSV:</span> <span className="text-slate-300">{mac.templateCsv}</span>
+                        </div>
+                      )}
 
                       {mac.telemetria && (
                         <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400 flex flex-wrap gap-x-2 gap-y-1">
@@ -3110,7 +3145,7 @@ export const AdminControlPanel: React.FC<Props> = ({
           <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
             <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
               <Truck className="w-4 h-4 text-emerald-400" />
-              Flotta Veicoli a Guida Laser LGV / AGV E80 ({activeTenant.plantTopology?.flottaAgv.length || 0})
+              Flotta Veicoli Autonomi LGV / AGV / AMR ({activeTenant.plantTopology?.flottaAgv.length || 0})
             </h4>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 font-mono text-xs">
@@ -4678,177 +4713,23 @@ export const AdminControlPanel: React.FC<Props> = ({
       )}
 
       {/* ========================================================================= */}
-      {/* MODALE: AGGIUNGI NUOVO MACCHINARIO / NODO DIGITALE                         */}
+      {/* MODALE: SELEZIONE GUIDATA A 4 STEP MACCHINARIO / NODO (ENCICLOPEDIA G1-G4) */}
       {/* ========================================================================= */}
-      {isAddMachineModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-slate-900 border border-cyan-500/50 rounded-2xl shadow-2xl p-5 sm:p-6 space-y-4 font-mono text-xs animate-in zoom-in-95">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="p-2 rounded-xl bg-cyan-500/20 text-cyan-400 border border-cyan-500/30">
-                  <Boxes className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm sm:text-base font-bold text-white">
-                    {addMachineTarget === 'form' 
-                      ? 'Aggiungi Macchinario al Modulo Stabilimento' 
-                      : `Aggiungi Macchinario a ${activeTenant.nome}`}
-                  </h3>
-                  <p className="text-[11px] text-slate-400 mt-0.5">
-                    Configura parametri hardware, reparto e tag PLC del nuovo nodo industriale.
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsAddMachineModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveNewMachine} className="space-y-3.5">
-              {/* Tipo Macchinario */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                    <Cpu className="w-3.5 h-3.5 text-purple-400" />
-                    <span>Tipo Macchinario / Catalogo E80 Group *</span>
-                  </label>
-                  <span className="text-[10px] text-cyan-400 font-mono font-bold px-1.5 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/60">
-                    {E80_MACHINERY_CATALOG.length} Modelli Ufficiali
-                  </span>
-                </div>
-                <select
-                  value={newMachineTipo}
-                  onChange={e => {
-                    const tipo = e.target.value;
-                    const def = getE80MachineryByType(tipo);
-                    setNewMachineTipo(def.tipo);
-                    setNewMachineNome(def.defaultNome);
-                    setNewMachineReparto(def.defaultReparto);
-                    setNewMachinePlcTag(def.defaultPlcTag);
-                  }}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-purple-500 cursor-pointer text-xs font-mono"
-                >
-                  {Array.from(new Set(E80_MACHINERY_CATALOG.map(m => m.category))).map(cat => (
-                    <optgroup key={cat} label={`── ${cat.toUpperCase()} ──`} className="bg-slate-900 text-cyan-300 font-bold">
-                      {E80_MACHINERY_CATALOG.filter(m => m.category === cat).map(m => (
-                        <option key={m.tipo} value={m.tipo} className="bg-slate-950 text-slate-200 font-normal">
-                          {m.label}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-
-                {/* Scheda Tecnica E80 & Associazione Macro-Nodo Quantistico */}
-                {(() => {
-                  const currentDef = getE80MachineryByType(newMachineTipo);
-                  return (
-                    <div className="p-2.5 rounded-lg bg-purple-950/30 border border-purple-500/30 text-[11px] font-mono space-y-1.5">
-                      <div className="flex items-center justify-between text-purple-200">
-                        <span className="font-bold flex items-center gap-1">
-                          <Activity className="w-3 h-3 text-cyan-400" />
-                          <span>Macro-Nodo Quantistico:</span>
-                        </span>
-                        <span className="px-2 py-0.5 rounded bg-purple-500/20 text-cyan-300 font-bold border border-purple-500/40 text-[10px]">
-                          {currentDef.associatedNodeKey}
-                        </span>
-                      </div>
-                      <p className="text-slate-400 text-[10px] leading-relaxed">
-                        {currentDef.descrizione}
-                      </p>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* Nome Macchinario */}
-              <div className="space-y-1">
-                <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                  <Boxes className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Nome Macchinario / Identificativo *</span>
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="Es. Fasciatore Robotico Bema Silkworm 03"
-                  value={newMachineNome}
-                  onChange={e => setNewMachineNome(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-cyan-500 font-mono"
-                />
-              </div>
-
-              {/* Reparto */}
-              <div className="space-y-1">
-                <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                  <Building2 className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>Reparto di Produzione</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="Es. Fine Linea Confezionamento (ECS)"
-                  value={newMachineReparto}
-                  onChange={e => setNewMachineReparto(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-emerald-500 font-mono"
-                />
-              </div>
-
-              {/* Tag PLC */}
-              <div className="space-y-1">
-                <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                  <Network className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Tag PLC / Indirizzo Siemens o OPC-UA</span>
-                </label>
-                <input
-                  type="text"
-                  placeholder="Es. DB104.BEMA_03_TENSIONE"
-                  value={newMachinePlcTag}
-                  onChange={e => setNewMachinePlcTag(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-amber-500 font-mono"
-                />
-              </div>
-
-              {/* Stato Iniziale */}
-              <div className="space-y-1">
-                <label className="text-slate-300 font-bold flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5 text-cyan-400" />
-                  <span>Stato Operativo Iniziale</span>
-                </label>
-                <select
-                  value={newMachineStato}
-                  onChange={e => setNewMachineStato(e.target.value as MachineAsset['stato'])}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 focus:outline-none focus:border-cyan-500 cursor-pointer"
-                >
-                  <option value="IN_MARCIA">🟢 IN_MARCIA (Operativo al 100%)</option>
-                  <option value="STANDBY">🟡 STANDBY (In Attesa Carico)</option>
-                  <option value="ALLARME">🔴 ALLARME (Richiede Manutenzione)</option>
-                </select>
-              </div>
-
-              <div className="border-t border-slate-800 pt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsAddMachineModalOpen(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer transition-colors"
-                >
-                  Annulla
-                </button>
-                <button
-                  type="submit"
-                  disabled={!newMachineNome.trim()}
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white font-bold flex items-center gap-1.5 cursor-pointer shadow-md shadow-cyan-600/30 transition-all disabled:opacity-40"
-                >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Salva e Collega Macchinario</span>
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      <GuidedMachinerySelectorModal
+        isOpen={isAddMachineModalOpen}
+        onClose={() => setIsAddMachineModalOpen(false)}
+        targetMode={addMachineTarget}
+        activePlantLabel={addMachineTarget === 'form' ? (plantNome || 'Nuovo Stabilimento') : activeTenant.nome}
+        activeCompanyName={addMachineTarget === 'form' ? plantAzienda : activeTenant.azienda}
+        activeTenantId={activeTenant.id}
+        companyPlants={(() => {
+          const targetCompany = (addMachineTarget === 'form' ? plantAzienda : activeTenant.azienda || '').toLowerCase().trim();
+          const pool = isResponsabile ? scopedTenants : tenants;
+          const matching = pool.filter(t => (t.azienda || '').toLowerCase().trim() === targetCompany);
+          return matching.length > 0 ? matching : [activeTenant];
+        })()}
+        onConfirmAdd={handleConfirmGuidedMachine}
+      />
 
       {/* Modal di Conferma Sicuro (Sostituto di window.confirm per compatibilità iFrame) */}
       {confirmDialog && (

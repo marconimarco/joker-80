@@ -20,7 +20,8 @@ import {
   CheckCircle2,
   AlertTriangle
 } from 'lucide-react';
-import { QuantumCalculationMeta } from '../types/quantum';
+import { FactoryTenant, QuantumCalculationMeta } from '../types/quantum';
+import { resolveDynamicCrossCategoryDetails } from '../data/calculationsMeta';
 import { QUANTUM_PYTHON_CODES, QuantumPythonCodeInfo } from '../data/quantumPythonCalculations';
 import { QuantumEngine } from '../services/quantumEngine';
 
@@ -32,6 +33,7 @@ interface Props {
   isAdmin?: boolean;
   result?: any;
   inputs?: Record<string, any>;
+  activeTenant?: FactoryTenant;
   userRole?: string;
   userName?: string;
   onRecompute?: (calc: QuantumCalculationMeta) => Promise<any>;
@@ -45,6 +47,7 @@ export const QuantumPythonCodeModal: React.FC<Props> = ({
   isAdmin,
   result: initialResult,
   inputs,
+  activeTenant,
   userRole = 'Responsabile / Amministratore',
   userName = 'Utente Autorizzato',
   onRecompute
@@ -467,7 +470,7 @@ ${resultFormatted}
                   </span>
                   <p className="text-slate-400 text-[11px] leading-relaxed">
                     {calculation.isCrossCategory 
-                      ? `Calcolo INCROCIATO [+]: ${calculation.crossCategoryDetails?.parametersOrData || 'Interconnessione con altri reparti'}`
+                      ? `Calcolo INCROCIATO [+]: ${resolveDynamicCrossCategoryDetails(calculation, activeTenant).parametersOrData || 'Interconnessione con altri reparti'}`
                       : `Calcolo LOCALE [-]: Elaborazione autonoma su qubit locali senza dipendenze trasversali.`}
                   </p>
                 </div>

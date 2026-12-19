@@ -131,6 +131,12 @@ export default function App() {
               `joker_custom_telemetry_${activeTenant.id}`,
               JSON.stringify(cloudOverride.inputsMap)
             );
+            if (cloudOverride.machineOverrides && Object.keys(cloudOverride.machineOverrides).length > 0) {
+              localStorage.setItem(
+                `joker_machine_telemetry_${activeTenant.id}`,
+                JSON.stringify(cloudOverride.machineOverrides)
+              );
+            }
             if (cloudOverride.fileNames.length > 0) {
               const restoredMeta = cloudOverride.fileNames.map(fn => ({
                 fileName: fn,
@@ -189,7 +195,7 @@ export default function App() {
     };
   }, [isFirebaseAuthReady, firebaseUser, activeTenant.id, activeTenant.azienda]);
 
-  // Function to execute the auto-upload of plant data and run all 21 quantum calculations
+  // Function to execute the auto-upload of plant data and run all 27 quantum calculations
   const runAutoTelemetryScan = useCallback(async (tenant: FactoryTenant, source: TelemetryDataSource = 'DAEMON_PYTHON_MTLS') => {
     setIsScanning(true);
     try {
@@ -272,7 +278,7 @@ export default function App() {
     runAutoTelemetryScan(tenant);
   }, [runAutoTelemetryScan]);
 
-  // Trigger automatic download and 21 calculations when activeTenant changes
+  // Trigger automatic download and 27 calculations when activeTenant changes
   useEffect(() => {
     // Immediately load cached summary for this specific tenant if available
     const cached = PlantTelemetryScanner.getStoredSummary(activeTenant.id);
@@ -542,7 +548,9 @@ export default function App() {
                 ? parsedMeta.files
                 : [];
             const sourceLabel = source === 'UPLOAD_CSV_TELEMETRIA' ? 'CSV Tipologia 2' : 'CSV Tipologia 1';
-            syncPlantOverrideToSql(activeTenant.id, sourceLabel, fileNames, inputsMap).catch(() => {});
+            const rawMachOv = localStorage.getItem(`joker_machine_telemetry_${activeTenant.id}`);
+            const machOv = rawMachOv ? JSON.parse(rawMachOv) : undefined;
+            syncPlantOverrideToSql(activeTenant.id, sourceLabel, fileNames, inputsMap, machOv).catch(() => {});
           } catch {}
           runAutoTelemetryScan(activeTenant, source || 'UPLOAD_CSV_EVENTI');
         }}
@@ -609,6 +617,7 @@ export default function App() {
         lastState={selectedCircuitState}
         onClose={handleCloseCircuit}
         isAdmin={isAdmin}
+        activeTenant={activeTenant}
         onOpenPythonCode={(calc) => {
           handleCloseCircuit();
           setSelectedPythonCalc(calc);
@@ -621,6 +630,7 @@ export default function App() {
         onClose={() => setSelectedPythonCalc(null)}
         calculation={selectedPythonCalc}
         canView={isAdmin || isResponsabile}
+        activeTenant={activeTenant}
         result={
           selectedPythonCalc && scanSummary?.stabilimentoId === activeTenant.id
             ? scanSummary.notifiche.find(n => n.calcoloId === selectedPythonCalc.id)?.risultatoPayload
@@ -640,7 +650,7 @@ export default function App() {
         <div className="flex items-center gap-2.5 truncate">
           <span className="truncate">SM.I.LE80 Quantum Middleware v2026.2</span>
           <span className="text-slate-700">|</span>
-          <span className="text-slate-400 hidden sm:inline">21 Moduli CUDA-Q Sincronizzati</span>
+          <span className="text-slate-400 hidden sm:inline">27 Moduli CUDA-Q Sincronizzati</span>
           <span className="text-slate-700 hidden sm:inline">|</span>
           <span className="text-cyan-400 font-medium truncate">{activeTenant.nome}</span>
         </div>

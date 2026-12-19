@@ -1,8 +1,11 @@
 /**
- * Suite automatica di verifica parità e regressioni per tutti i 21 calcoli JOKER 80.
+ * Suite automatica di verifica parità e regressioni per tutti i 27 calcoli JOKER 80.
  * Verifica motore quantistico, soglie centralizzate, snippet Python, parser input e cronologia telemetria.
  */
-import { QUANTUM_CALCULATIONS } from '../src/data/calculationsMeta';
+import { QUANTUM_CALCULATIONS, resolveDynamicCrossCategoryDetails } from '../src/data/calculationsMeta';
+import { getCalculationApplicability } from '../src/data/plantNodeCalculations';
+import { PlantTelemetryScanner } from '../src/services/plantTelemetryScanner';
+import { FactoryTenant } from '../src/types/quantum';
 import { QUANTUM_PYTHON_CODES } from '../src/data/quantumPythonCalculations';
 import { ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION } from '../src/data/quantumLogicDocumentation';
 import { QuantumEngine } from '../src/services/quantumEngine';
@@ -14,6 +17,13 @@ import {
 import { PlantTelemetryHistoryService } from '../src/services/plantTelemetryHistory';
 import { finiteOr, parseBooleanInput, parseFlexibleInput } from '../src/utils/inputParser';
 import { parsePlantCsvContent } from '../src/utils/csvTelemetryParser';
+import {
+  OEM_CSV_PRESETS,
+  getOemPresetById,
+  resolveOemCsvPresetForMachine,
+  buildOemPresetCsvContent,
+} from '../src/data/oemCsvPresets';
+import { buildPlantMachinesManifest } from '../src/utils/daemonScriptBuilder';
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) {
@@ -54,9 +64,9 @@ async function runTests() {
     console.log(`✓ ${label}`);
   };
 
-  // 1. Completezza metadati, documentazione logica e snippet Python (1..21)
-  assert(QUANTUM_CALCULATIONS.length === 21, `Attesi 21 calcoli, trovati ${QUANTUM_CALCULATIONS.length}`);
-  for (let id = 1; id <= 21; id++) {
+  // 1. Completezza metadati, documentazione logica e snippet Python (1..27)
+  assert(QUANTUM_CALCULATIONS.length === 27, `Attesi 27 calcoli, trovati ${QUANTUM_CALCULATIONS.length}`);
+  for (let id = 1; id <= 27; id++) {
     const meta = QUANTUM_CALCULATIONS.find(c => c.id === id);
     assert(Boolean(meta), `Manca il calcolo #${id} in calculationsMeta`);
     assert(
@@ -66,9 +76,9 @@ async function runTests() {
     const py = QUANTUM_PYTHON_CODES[id];
     assert(Boolean(py && py.pythonCode && py.pythonCode.trim().length > 50), `Manca codice Python per calcolo #${id}`);
   }
-  pass('Completezza 21 calcoli (metadati, documentazione logica e script Python)');
+  pass('Completezza 27 calcoli (metadati, documentazione logica e script Python)');
 
-  // 2. Esecuzione end-to-end dei 21 calcoli con defaultInputs + valutazione soglie + riepilogo diagnostico
+  // 2. Esecuzione end-to-end dei 27 calcoli con defaultInputs + valutazione soglie + riepilogo diagnostico
   for (const calc of QUANTUM_CALCULATIONS) {
     const res = await QuantumEngine.executeCalculation(calc.id, calc.defaultInputs);
     assert(res.calcolo_id === calc.id, `Calcolo #${calc.id}: calcolo_id mismatch (${res.calcolo_id})`);
@@ -93,7 +103,7 @@ async function runTests() {
       `Calcolo #${calc.id}: summary diagnostico invalido (${summary})`
     );
   }
-  pass('Esecuzione end-to-end 21/21 con valutazione soglie e assenza di NaN/undefined');
+  pass('Esecuzione end-to-end 27/27 con valutazione soglie e assenza di NaN/undefined');
 
   // 3. Verifica parser centralizzato (SSCC 17-18 cifre, zeri iniziali, celle vuote, booleani, zero numerico)
   assert(
@@ -412,6 +422,376 @@ SmartStore 01;carico_pattini_integri;false;"Verifica pattino"`;
   const extCalc19 = await QuantumEngine.executeCalculation(19, parsedExternal.extractedInputs);
   assert(evaluateCalculationStatus(19, extCalc19, parsedExternal.extractedInputs).livelloAllarme === 'CRITICO', 'CSV esterno override Calcolo 19 (132 kW) deve risultare CRITICO');
   pass('Ingestione end-to-end CSV (Tipologia 1, Tipologia 2, Verticale e Riconoscimento PLC Esterni)');
+
+  // 14. Regressione Upgrades Multi-Costruttore (G1-G4 / TPL_01..TPL_10)
+  const multiVendorTenant: FactoryTenant = {
+    id: 'test-multi-vendor',
+    nome: 'Impianto Ibrido Multi-OEM',
+    sito: 'Modena (MO)',
+    endpoint: 'http://localhost:9999/api',
+    logoColor: '#06b6d4',
+    potenzaContrattualeKw: 250,
+    plantTopology: {
+      reparti: [
+        { id: 'REP-1', nome: 'Stampaggio', moduloTecnico: 'ECS', responsabileLinea: 'Ing. Rossi', statoOperativo: 'OTTIMALE', macchineCount: 1 },
+        { id: 'REP-2', nome: 'Intralogistica', moduloTecnico: 'WMS', responsabileLinea: 'Ing. Verdi', statoOperativo: 'OTTIMALE', macchineCount: 1 },
+        { id: 'REP-3', nome: 'Robotica', moduloTecnico: 'SDM', responsabileLinea: 'Ing. Bianchi', statoOperativo: 'OTTIMALE', macchineCount: 1 },
+      ],
+      baie: [{ id: 'B1', nome: 'Baia 1', stato: 'LIBERA', tipo: 'OUTBOUND' }],
+      flottaAgv: [
+        {
+          id: 'LGV-01',
+          modello: 'LGV E80',
+          stato: 'MISSIONE',
+          batteriaSoC: 80,
+          temperatura: 33,
+          posizione: 'Corsia A',
+          manufacturer: 'Elettric80',
+          templateCsv: 'TPL_02_VEICOLI_MOBILI',
+          chimicaBatteria: 'SUPERCAP',
+        },
+      ],
+      macchinari: [
+        {
+          id: 'M-SACMI-1',
+          nome: 'Pressa SACMI',
+          tipo: 'ALTRO',
+          reparto: 'Stampaggio',
+          plcTag: 'DB_SACMI_01',
+          stato: 'IN_MARCIA',
+          manufacturer: 'SACMI',
+          templateCsv: 'TPL_06_MACCHINE_OEM',
+          rpmNominale: 12000,
+          telemetria: { cadenza_pezzi_ora: 180, saturazione_buffer: 65 },
+        },
+        {
+          id: 'M-FANUC-1',
+          nome: 'FANUC M-410',
+          tipo: 'ALTRO',
+          reparto: 'Robotica',
+          plcTag: 'DB_FANUC_01',
+          stato: 'IN_MARCIA',
+          manufacturer: 'FANUC',
+          templateCsv: 'TPL_01_ROBOTICA',
+          coppiaNominaleNm: 1100,
+        },
+        {
+          id: 'M-DEMATIC-1',
+          nome: 'Magazzino Dematic',
+          tipo: 'ALTRO',
+          reparto: 'Intralogistica',
+          plcTag: 'DB_DEMATIC_01',
+          stato: 'IN_MARCIA',
+          manufacturer: 'Dematic',
+          templateCsv: 'TPL_03_INTRALOGISTICA',
+          telemetria: { celle_libere_3d: 85, saturazione_pct: 58 },
+        },
+      ],
+      qubitCapacity: 16,
+      qpuDimensioning: {
+        numQubits: 4,
+        hamiltonianSize: '4x4',
+        shotsDefault: 100,
+        simulatorBackend: 'nvidia',
+      },
+      lastSyncTimestamp: new Date().toISOString(),
+    },
+  };
+
+  // 14a. Gate di applicabilità (wrapper assente -> #15 NON_APPLICABILE; #14/#18 ATTIVI)
+  const app15 = getCalculationApplicability(15, multiVendorTenant);
+  assert(app15.applicability === 'NON_APPLICABILE', `Calcolo #15 senza fasciatore atteso NON_APPLICABILE, trovato ${app15.applicability}`);
+  assert(getCalculationApplicability(14, multiVendorTenant).applicability === 'ATTIVO', 'Calcolo #14 deve essere ATTIVO con macchina CNC/OEM TPL_06');
+  assert(getCalculationApplicability(18, multiVendorTenant).applicability === 'ATTIVO', 'Calcolo #18 deve essere ATTIVO con robot FANUC TPL_01');
+  const scanMulti = await PlantTelemetryScanner.scanPlantAndRun21Calculations(multiVendorTenant, 'GATEWAY_AUTOSCAN');
+  assert(scanMulti.nonApplicabiliCount >= 1, 'Scanner deve registrare i calcoli NON_APPLICABILE');
+  const notif15 = scanMulti.notifiche.find(n => n.calcoloId === 15);
+  assert(notif15?.livelloAllarme === 'NON_APPLICABILE', 'Notifica #15 deve avere livello NON_APPLICABILE');
+
+  // 14b. Entanglement effettivo sui kernel #13, #17, #19 (q0===q1 e q2===q3)
+  for (const entangledId of [13, 17, 19]) {
+    const meta = QUANTUM_CALCULATIONS.find(c => c.id === entangledId)!;
+    const resEnt = await QuantumEngine.executeCalculation(entangledId, meta.defaultInputs);
+    const dist = resEnt.distribuzione_campionata || {};
+    const keys = Object.keys(dist);
+    assert(keys.length > 0, `Calcolo #${entangledId} deve produrre distribuzione_campionata`);
+    for (const bitstr of keys) {
+      assert(
+        bitstr.length === 4 && bitstr[0] === bitstr[1] && bitstr[2] === bitstr[3],
+        `Calcolo #${entangledId} deve essere entangled (trovato bitstring non correlato "${bitstr}")`
+      );
+    }
+  }
+
+  // 14c. Normalizzazione fisica #18 (UR10e vs FANUC M-410), #14 (CNC vs Bema), #19 (potenza contrattuale)
+  const res18UrCrit = await QuantumEngine.executeCalculation(18, {
+    modello_robot: 'UR10e',
+    coppia_motori_nm: [65, 40, 35, 10, 8, 5],
+    pressione_vuoto_bar: -0.84,
+  });
+  assert(evaluateCalculationStatus(18, res18UrCrit, { modello_robot: 'UR10e' }).livelloAllarme === 'CRITICO', 'UR10e a 65 Nm deve risultare CRITICO');
+
+  const res18FanucOk = await QuantumEngine.executeCalculation(18, {
+    modello_robot: 'FANUC M-410',
+    coppia_motori_nm: [900, 620, 500, 180, 120, 80],
+    pressione_vuoto_bar: -0.84,
+  });
+  assert(evaluateCalculationStatus(18, res18FanucOk, { modello_robot: 'FANUC M-410' }).livelloAllarme === 'NORMALE', 'FANUC M-410 a 900 Nm deve risultare NORMALE');
+
+  const res18FanucCrit = await QuantumEngine.executeCalculation(18, {
+    modello_robot: 'FANUC M-410',
+    coppia_motori_nm: [1150, 620, 500, 180, 120, 80],
+    pressione_vuoto_bar: -0.84,
+  });
+  assert(evaluateCalculationStatus(18, res18FanucCrit, { modello_robot: 'FANUC M-410' }).livelloAllarme === 'CRITICO', 'FANUC M-410 a 1150 Nm deve risultare CRITICO');
+
+  const res14CncOk = await QuantumEngine.executeCalculation(14, {
+    template_code: 'TPL_06_MACCHINE_OEM',
+    giri_minuto: 12000,
+    rpm_nominale: 12000,
+    vibrazione_cuscinetti_g: 0.25,
+  });
+  assert(evaluateCalculationStatus(14, res14CncOk, { template_code: 'TPL_06_MACCHINE_OEM' }).livelloAllarme === 'NORMALE', 'Mandrino CNC TPL_06 a 12000 RPM / 0.25g deve risultare NORMALE');
+
+  const res14CncCrit = await QuantumEngine.executeCalculation(14, {
+    template_code: 'TPL_06_MACCHINE_OEM',
+    giri_minuto: 14500,
+    rpm_nominale: 12000,
+    vibrazione_cuscinetti_g: 0.25,
+  });
+  assert(evaluateCalculationStatus(14, res14CncCrit, { template_code: 'TPL_06_MACCHINE_OEM' }).livelloAllarme === 'CRITICO', 'Mandrino CNC TPL_06 a 14500 RPM deve risultare CRITICO');
+
+  const res19BigOk = await QuantumEngine.executeCalculation(19, {
+    potenza_erogata_totale_kw: 132,
+    potenza_contrattuale_kw: 250,
+    temp_piastre_c: 38,
+  });
+  assert(evaluateCalculationStatus(19, res19BigOk, { potenza_contrattuale_kw: 250 }).livelloAllarme === 'NORMALE', 'Microgrid 250 kW con carico 132 kW deve risultare NORMALE');
+
+  const res19BigCrit = await QuantumEngine.executeCalculation(19, {
+    potenza_erogata_totale_kw: 260,
+    potenza_contrattuale_kw: 250,
+    temp_piastre_c: 38,
+  });
+  assert(evaluateCalculationStatus(19, res19BigCrit, { potenza_contrattuale_kw: 250 }).livelloAllarme === 'CRITICO', 'Microgrid 250 kW con carico 260 kW deve risultare CRITICO');
+
+  // 14d. Chimiche batterie (#17) inclusa flotta mista + aggregazione linee_monte (#1, #2, #12, #13)
+  const res17Supercap = await QuantumEngine.executeCalculation(17, {
+    telemetria_batterie_agv: { SC_01: { SoC: 15, Temp: 55, chimica: 'SUPERCAP' } },
+  });
+  const eval17Supercap = evaluateCalculationStatus(17, res17Supercap, {});
+  assert(eval17Supercap.livelloAllarme !== 'CRITICO', `SUPERCAP 15% SoC / 55°C non deve essere CRITICO (trovato ${eval17Supercap.livelloAllarme})`);
+
+  const res17Lead = await QuantumEngine.executeCalculation(17, {
+    telemetria_batterie_agv: { PB_01: { SoC: 20, Temp: 35, chimica: 'PIOMBO' } },
+  });
+  assert(evaluateCalculationStatus(17, res17Lead, {}).livelloAllarme === 'CRITICO', 'PIOMBO 20% SoC deve risultare CRITICO');
+
+  const res17Mixed = await QuantumEngine.executeCalculation(17, {
+    telemetria_batterie_agv: {
+      SC_01: { SoC: 15, Temp: 35, chimica: 'SUPERCAP' },
+      NMC_01: { SoC: 80, Temp: 32, chimica: 'NMC' },
+    },
+  });
+  const eval17Mixed = evaluateCalculationStatus(17, res17Mixed, {});
+  assert(eval17Mixed.livelloAllarme !== 'CRITICO', `Flotta mista SUPERCAP(15%)+NMC(80%) non deve dare falso CRITICO (trovato ${eval17Mixed.livelloAllarme})`);
+
+  for (const aggId of [1, 2, 12, 13]) {
+    const resAgg = await QuantumEngine.executeCalculation(aggId, {
+      linee_monte: [
+        { nome: 'Pressa SACMI', templateCode: 'TPL_06_MACCHINE_OEM', operational_state: 'RUN', cadenza_pezzi_ora: 180, saturazione_buffer: 60 },
+        { nome: 'Fasciatore Bema', templateCode: 'TPL_04_FINE_LINEA', operational_state: 'RUN', cadenza_pezzi_ora: 90, saturazione_buffer: 55 },
+      ],
+    });
+    assert(resAgg.stato_calcolo === 'SUCCESSO_COMPLETO', `Aggregazione linee_monte calcolo #${aggId} fallita`);
+  }
+
+  // 14e. Etichette dinamiche cross-reparto + fallback legacy
+  const calc13Meta = QUANTUM_CALCULATIONS.find(c => c.id === 13)!;
+  const dyn13 = resolveDynamicCrossCategoryDetails(calc13Meta, multiVendorTenant);
+  assert(
+    dyn13.modules.includes('Pressa SACMI [TPL_06]') &&
+      dyn13.modules.includes('LGV E80 [TPL_02]') &&
+      dyn13.modules.includes('Magazzino Dematic [TPL_03]'),
+    `Etichetta dinamica #13 errata: ${dyn13.modules}`
+  );
+  const calc1Meta = QUANTUM_CALCULATIONS.find(c => c.id === 1)!;
+  const fallback1 = resolveDynamicCrossCategoryDetails(calc1Meta, undefined);
+  assert(fallback1.modules === 'MIP ⟷ WMS', `Fallback legacy #1 atteso 'MIP ⟷ WMS', trovato '${fallback1.modules}'`);
+  pass('Upgrade Multi-Costruttore G1-G4 (gate NON_APPLICABILE, entanglement #13/#17/#19, soglie dinamiche, chimiche, UI)');
+
+  // 15. Preset CSV nativi OEM (63 aziende G1-G4, disambiguazione G1-KRO vs G4-KRO, parser e manifest demone)
+  const expectedCompanyPreset: Array<[string, string]> = [
+    ['G1-KRO-FLW-01', 'OEM_PROCESS_INSTRUMENTATION'],
+    ['G4-KRO-FIL-01', 'OEM_PACKML_OMAC'],
+    ['G1-SIE-PLC-01', 'OEM_SIEMENS_WINCC'],
+    ['G1-ROC-PLC-01', 'OEM_ROCKWELL_FTVIEW'],
+    ['G2-UNI-COB-01', 'OEM_UR_RTDE'],
+    ['G2-FAN-PAL-01', 'OEM_FANUC_KAREL'],
+    ['G3-JUN-AGV-01', 'OEM_VDA5050_FLEET'],
+    ['G3-E80-FAS-01', 'OEM_E80_SMILE80'],
+    ['G1-COG-VIS-01', 'OEM_VISION_FTP'],
+    ['G4-SAC-PRS-01', 'OEM_SACMI_BUHLER_PRESS'],
+  ];
+  for (const [encId, expectedPresetId] of expectedCompanyPreset) {
+    const resolved = resolveOemCsvPresetForMachine({ encyclopediaId: encId });
+    assert(
+      resolved.id === expectedPresetId,
+      `encyclopediaId ${encId} atteso preset ${expectedPresetId}, trovato ${resolved.id}`
+    );
+  }
+  const allCoveredCompanyIds = new Set(OEM_CSV_PRESETS.flatMap(p => p.companyIds));
+  assert(allCoveredCompanyIds.size === 63, `I preset OEM devono coprire tutte le 63 aziende (trovate ${allCoveredCompanyIds.size})`);
+
+  // 15a. Siemens WinCC TagLogging verticale (virgola decimale) & AlarmLogging
+  const winccPreset = getOemPresetById('OEM_SIEMENS_WINCC')!;
+  const winccKpiCsv = buildOemPresetCsvContent(winccPreset, { id: 'PLC-SIE-01' }, 'PRODUZIONE_KPI');
+  const winccKpiParsed = parsePlantCsvContent(winccKpiCsv);
+  assert(winccKpiParsed.detectedOemPresetId === 'OEM_SIEMENS_WINCC', `WinCC KPI preset errato: ${winccKpiParsed.detectedOemPresetId}`);
+  assert(winccKpiParsed.detectedFormat === 'vertical_kv', `WinCC TagLogging deve essere vertical_kv (trovato ${winccKpiParsed.detectedFormat})`);
+  assert(winccKpiParsed.extractedInputs.potenza_erogata_totale_kw === 88.4, `WinCC virgola decimale '88,4' -> 88.4 fallito: ${winccKpiParsed.extractedInputs.potenza_erogata_totale_kw}`);
+  assert(winccKpiParsed.extractedInputs.vibrazione_cuscinetti_g === 0.22, `WinCC '0,22' -> 0.22 fallito: ${winccKpiParsed.extractedInputs.vibrazione_cuscinetti_g}`);
+
+  const winccAlarmCsv = buildOemPresetCsvContent(winccPreset, { id: 'PLC-SIE-01' }, 'ALLARMI_EVENTI');
+  const winccAlarmParsed = parsePlantCsvContent(winccAlarmCsv);
+  assert(winccAlarmParsed.detectedOemPresetId === 'OEM_SIEMENS_WINCC', `WinCC Alarm preset errato: ${winccAlarmParsed.detectedOemPresetId}`);
+  assert(winccAlarmParsed.streamType === 'ALLARMI_EVENTI', `WinCC Alarm deve essere ALLARMI_EVENTI (trovato ${winccAlarmParsed.streamType})`);
+
+  // 15b. Rockwell FactoryTalk verticale
+  const rockwellPreset = getOemPresetById('OEM_ROCKWELL_FTVIEW')!;
+  const rockwellParsed = parsePlantCsvContent(buildOemPresetCsvContent(rockwellPreset, { id: 'ROC-CLX-01' }, 'PRODUZIONE_KPI'));
+  assert(rockwellParsed.detectedOemPresetId === 'OEM_ROCKWELL_FTVIEW', `Rockwell preset errato: ${rockwellParsed.detectedOemPresetId}`);
+  assert(rockwellParsed.detectedFormat === 'vertical_kv', `Rockwell Data Log deve essere vertical_kv`);
+  assert(rockwellParsed.extractedInputs.potenza_erogata_totale_kw === 92.4, `Rockwell potenza_erogata_totale_kw errata: ${rockwellParsed.extractedInputs.potenza_erogata_totale_kw}`);
+
+  // 15c. Universal Robots RTDE
+  const urPreset = getOemPresetById('OEM_UR_RTDE')!;
+  const urParsed = parsePlantCsvContent(buildOemPresetCsvContent(urPreset, { id: 'UR10E-01' }, 'PRODUZIONE_KPI'));
+  assert(urParsed.detectedOemPresetId === 'OEM_UR_RTDE', `UR preset errato: ${urParsed.detectedOemPresetId}`);
+  assert(urParsed.extractedInputs.coppia_motori_nm === 38.4, `UR actual_TCP_force_3 -> coppia_motori_nm fallito: ${urParsed.extractedInputs.coppia_motori_nm}`);
+  assert(urParsed.extractedInputs.temp_giunti_c === 36.5, `UR joint_temperatures_0 -> temp_giunti_c fallito: ${urParsed.extractedInputs.temp_giunti_c}`);
+
+  // 15d. VDA 5050 Fleet
+  const vdaPreset = getOemPresetById('OEM_VDA5050_FLEET')!;
+  const vdaParsed = parsePlantCsvContent(buildOemPresetCsvContent(vdaPreset, { id: 'JUN-AGV-07' }, 'PRODUZIONE_KPI'));
+  assert(vdaParsed.detectedOemPresetId === 'OEM_VDA5050_FLEET', `VDA 5050 preset errato: ${vdaParsed.detectedOemPresetId}`);
+  assert(vdaParsed.extractedInputs.soc_medio_flotta_pct === 82.5, `VDA batteryCharge -> soc_medio_flotta_pct fallito: ${vdaParsed.extractedInputs.soc_medio_flotta_pct}`);
+  assert(Boolean(vdaParsed.extractedByMachine['JUN-AGV-07']), 'VDA serialNumber deve isolare la macchina JUN-AGV-07');
+
+  // 15e. OMAC PackML
+  const packPreset = getOemPresetById('OEM_PACKML_OMAC')!;
+  const packParsed = parsePlantCsvContent(buildOemPresetCsvContent(packPreset, { id: 'KRO-FILL-01' }, 'PRODUZIONE_KPI'));
+  assert(packParsed.detectedOemPresetId === 'OEM_PACKML_OMAC', `PackML preset errato: ${packParsed.detectedOemPresetId}`);
+  assert(packParsed.extractedInputs.tensione_newton === 152, `PackML FilmTension_N -> tensione_newton fallito: ${packParsed.extractedInputs.tensione_newton}`);
+
+  // 15f. Cognex Vision FTP
+  const visPreset = getOemPresetById('OEM_VISION_FTP')!;
+  const visParsed = parsePlantCsvContent(buildOemPresetCsvContent(visPreset, { id: 'COG-01' }, 'PRODUZIONE_KPI'));
+  assert(visParsed.detectedOemPresetId === 'OEM_VISION_FTP', `Cognex preset errato: ${visParsed.detectedOemPresetId}`);
+  assert(visParsed.extractedInputs.qualita_stampa_iso === 'CLASSE_A', `Cognex ISOPassGrade -> qualita_stampa_iso fallito: ${visParsed.extractedInputs.qualita_stampa_iso}`);
+  assert(visParsed.extractedInputs.contrasto_ottico_pct === 98.7 || visParsed.extractedInputs.contrasto_ottico_pct === 92.4, `Cognex Contrast/MatchScore fallito: ${visParsed.extractedInputs.contrasto_ottico_pct}`);
+
+  // 15g. Process instrumentation (tag_strumento non deve attivare vertical_kv)
+  const instPreset = getOemPresetById('OEM_PROCESS_INSTRUMENTATION')!;
+  const instParsed = parsePlantCsvContent(buildOemPresetCsvContent(instPreset, { id: 'KROHNE-01' }, 'PRODUZIONE_KPI'));
+  assert(instParsed.detectedOemPresetId === 'OEM_PROCESS_INSTRUMENTATION', `Instrumentation preset errato: ${instParsed.detectedOemPresetId}`);
+  assert(instParsed.detectedFormat !== 'vertical_kv', `tag_strumento non deve attivare vertical_kv (trovato ${instParsed.detectedFormat})`);
+  assert(instParsed.extractedInputs.peso_bilancia_kg === 842, `peso_cella_kg -> peso_bilancia_kg fallito: ${instParsed.extractedInputs.peso_bilancia_kg}`);
+
+  // 15h. Manifest demone arricchito con metadati OEM per macchina
+  const manifest = buildPlantMachinesManifest(multiVendorTenant);
+  const sacmiEntry = manifest.machines.find(m => m.machineInstanceId === 'M-SACMI-1');
+  assert(sacmiEntry?.oemPresetId === 'OEM_SACMI_BUHLER_PRESS', `Manifest SACMI oemPresetId errato: ${sacmiEntry?.oemPresetId}`);
+  assert(sacmiEntry?.expectedDelimiter === ';', `Manifest SACMI expectedDelimiter errato: ${sacmiEntry?.expectedDelimiter}`);
+  assert(Array.isArray(sacmiEntry?.nativeColumns) && sacmiEntry.nativeColumns.length > 0, 'Manifest deve includere nativeColumns');
+  const fanucEntry = manifest.machines.find(m => m.machineInstanceId === 'M-FANUC-1');
+  assert(fanucEntry?.oemPresetId === 'OEM_FANUC_KAREL', `Manifest FANUC oemPresetId errato: ${fanucEntry?.oemPresetId}`);
+  assert(fanucEntry?.expectedDelimiter === ',', `Manifest FANUC expectedDelimiter errato: ${fanucEntry?.expectedDelimiter}`);
+  pass('Preset CSV nativi OEM (63 aziende G1-G4, disambiguazione G1-KRO/G4-KRO, parser, manifest)');
+
+  // 16. Espansione Catalogo 21 -> 27 Calcoli (#22..#27)
+  // 16a. Applicabilità: multiVendorTenant ha TPL_06 (no TPL_05/08/09) -> #23 ATTIVO, #22/#24/#25 NON_APPLICABILE
+  assert(getCalculationApplicability(23, multiVendorTenant).applicability === 'ATTIVO', '#23 deve essere ATTIVO con TPL_06');
+  assert(getCalculationApplicability(22, multiVendorTenant).applicability === 'NON_APPLICABILE', '#22 senza TPL_05 deve essere NON_APPLICABILE');
+  assert(getCalculationApplicability(24, multiVendorTenant).applicability === 'NON_APPLICABILE', '#24 senza TPL_08 deve essere NON_APPLICABILE');
+  assert(getCalculationApplicability(25, multiVendorTenant).applicability === 'NON_APPLICABILE', '#25 senza TPL_09 deve essere NON_APPLICABILE');
+  assert(getCalculationApplicability(26, multiVendorTenant).applicability === 'ATTIVO', '#26 deve essere ATTIVO con macchinari presenti');
+  assert(getCalculationApplicability(27, multiVendorTenant).applicability === 'ATTIVO', '#27 deve essere ATTIVO su impianto multi-reparto');
+
+  // Impianto completo TPL_05..TPL_10: tutti #22..#27 ATTIVI
+  const fullExtendedTenant: FactoryTenant = {
+    ...multiVendorTenant,
+    id: 'test-full-ext',
+    plantTopology: {
+      ...multiVendorTenant.plantTopology!,
+      macchinari: [
+        ...multiVendorTenant.plantTopology!.macchinari,
+        { id: 'TRK-1', nome: 'Beckhoff XTS', tipo: 'ALTRO', reparto: 'Track', plcTag: 'XTS', stato: 'IN_MARCIA', templateCsv: 'TPL_05_SMART_TRACK' },
+        { id: 'FLD-1', nome: 'GEA Varivent', tipo: 'ALTRO', reparto: 'Fluidi', plcTag: 'GEA', stato: 'IN_MARCIA', templateCsv: 'TPL_08_FLUIDI_PROCESSO' },
+        { id: 'INS-1', nome: 'Endress Coriolis', tipo: 'ALTRO', reparto: 'Strumenti', plcTag: 'EH', stato: 'IN_MARCIA', templateCsv: 'TPL_09_STRUMENTAZIONE' },
+        { id: 'SW-1', nome: 'Siemens WinCC', tipo: 'ALTRO', reparto: 'Controllo', plcTag: 'WINCC', stato: 'IN_MARCIA', templateCsv: 'TPL_10_CONTROLLO_SW' },
+      ],
+    },
+  };
+  for (const id of [22, 23, 24, 25, 26, 27]) {
+    assert(getCalculationApplicability(id, fullExtendedTenant).applicability === 'ATTIVO', `#${id} deve essere ATTIVO su impianto completo`);
+  }
+
+  // 16b. Entanglement effettivo su #23, #25, #26, #27 (q0===q1 && q2===q3)
+  for (const entangledId of [23, 25, 26, 27]) {
+    const meta = QUANTUM_CALCULATIONS.find(c => c.id === entangledId)!;
+    assert(meta.isCrossCategory === true, `#${entangledId} deve essere Frecce Incrociate (isCrossCategory: true)`);
+    const resEnt = await QuantumEngine.executeCalculation(entangledId, meta.defaultInputs);
+    const dist = resEnt.distribuzione_campionata || {};
+    const keys = Object.keys(dist);
+    assert(keys.length > 0, `Calcolo #${entangledId} deve produrre distribuzione_campionata`);
+    for (const bitstr of keys) {
+      assert(
+        bitstr.length === 4 && bitstr[0] === bitstr[1] && bitstr[2] === bitstr[3],
+        `Calcolo #${entangledId}: bitstring non entangled "${bitstr}"`
+      );
+    }
+  }
+  assert(QUANTUM_CALCULATIONS.filter(c => !c.isCrossCategory).length === 13, 'Attesi 13 calcoli a Singola Freccia');
+  assert(QUANTUM_CALCULATIONS.filter(c => c.isCrossCategory).length === 14, 'Attesi 14 calcoli a Frecce Incrociate');
+
+  // 16c. Verifica soglie NORMALE / ATTENZIONE / CRITICO per #22..#27
+  const checkAlarm = async (id: number, inputs: Record<string, any>, expected: 'NORMALE' | 'ATTENZIONE' | 'CRITICO') => {
+    const res = await QuantumEngine.executeCalculation(id, inputs);
+    const ev = evaluateCalculationStatus(id, res, inputs);
+    assert(ev.livelloAllarme === expected, `Calcolo #${id} atteso ${expected}, ottenuto ${ev.livelloAllarme} (${ev.dettaglio})`);
+  };
+  await checkAlarm(22, { temp_statore_c: 44.8, errore_inseguimento_um: 12.0, gap_levitazione_mm: 2.5 }, 'NORMALE');
+  await checkAlarm(22, { temp_statore_c: 64.0, errore_inseguimento_um: 20.0, gap_levitazione_mm: 2.2 }, 'ATTENZIONE');
+  await checkAlarm(22, { temp_statore_c: 80.0, errore_inseguimento_um: 120.0, gap_levitazione_mm: 0.8 }, 'CRITICO');
+
+  await checkAlarm(23, { scarti_pct: 0.2, temperatura_processo_c: 58.0, scostamento_contorno_um: 2.0 }, 'NORMALE');
+  await checkAlarm(23, { scarti_pct: 3.1, temperatura_processo_c: 65.0, scostamento_contorno_um: 4.0 }, 'ATTENZIONE');
+  await checkAlarm(23, { scarti_pct: 6.5, temperatura_processo_c: 118.0, scostamento_contorno_um: 30.0 }, 'CRITICO');
+
+  await checkAlarm(24, { vibrazione_pompa_g: 0.25, pressione_linea_bar: 6.1, temperatura_fluido_c: 20.0, perdita_aria_nl_min: 3.0 }, 'NORMALE');
+  await checkAlarm(24, { vibrazione_pompa_g: 0.50, pressione_linea_bar: 5.5, temperatura_fluido_c: 25.0, perdita_aria_nl_min: 18.0 }, 'ATTENZIONE');
+  await checkAlarm(24, { vibrazione_pompa_g: 0.82, pressione_linea_bar: 3.1, temperatura_fluido_c: 90.0, perdita_aria_nl_min: 22.0 }, 'CRITICO');
+
+  await checkAlarm(25, { livello_serbatoio_pct: 70.0, pressione_processo_bar: 3.2, ph_valore: 6.9 }, 'NORMALE');
+  await checkAlarm(25, { livello_serbatoio_pct: 12.0, pressione_processo_bar: 4.0, ph_valore: 6.8 }, 'ATTENZIONE');
+  await checkAlarm(25, { livello_serbatoio_pct: 3.0, pressione_processo_bar: 20.0, ph_valore: 3.8 }, 'CRITICO');
+
+  await checkAlarm(26, { scan_time_ms: 1.8, cpu_load_pct: 42.0, errori_bus: 0, temp_quadro_o_igbt_c: 41.0 }, 'NORMALE');
+  await checkAlarm(26, { scan_time_ms: 12.0, cpu_load_pct: 78.0, errori_bus: 4, temp_quadro_o_igbt_c: 58.0 }, 'ATTENZIONE');
+  await checkAlarm(26, { scan_time_ms: 25.0, cpu_load_pct: 95.0, errori_bus: 12, temp_quadro_o_igbt_c: 76.0 }, 'CRITICO');
+
+  await checkAlarm(27, { oee_impianto_pct: 91.2, scarti_pct: 0.45, saturazione_buffer: 0.58 }, 'NORMALE');
+  await checkAlarm(27, { oee_impianto_pct: 75.0, scarti_pct: 1.2, saturazione_buffer: 0.65 }, 'ATTENZIONE');
+  await checkAlarm(27, { oee_impianto_pct: 58.0, scarti_pct: 6.2, saturazione_buffer: 0.93 }, 'CRITICO');
+
+  // 16d. Etichette dinamiche cross-reparto per #23, #25, #26, #27
+  for (const crossId of [23, 25, 26, 27]) {
+    const meta = QUANTUM_CALCULATIONS.find(c => c.id === crossId)!;
+    const dyn = resolveDynamicCrossCategoryDetails(meta, fullExtendedTenant);
+    assert(Boolean(dyn && dyn.modules && (dyn.modules.includes('⇄') || dyn.modules.includes('⟷'))), `Etichetta cross-reparto #${crossId} deve contenere ⇄ o ⟷ (trovato: ${dyn?.modules})`);
+  }
+  pass('Espansione Catalogo 27 calcoli (#22-#27: applicabilità, entanglement, soglie, cross-reparto)');
 
   console.log(`\nTUTTE LE VERIFICHE SUPERATE CON SUCCESSO (${passed} suite di test OK).`);
 }

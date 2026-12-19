@@ -27,6 +27,10 @@ export interface TelemetryRecordInput {
   potenzaAssorbitaKw: number;
   macchinari?: Record<string, any>;
   calcoli?: Array<Record<string, any>>;
+  encyclopediaId?: string;
+  templateCode?: string;
+  machineInstanceId?: string;
+  universalMetrics?: Record<string, any>;
 }
 
 function sanitizeId(raw: string, fallbackPrefix: string): string {
@@ -176,6 +180,10 @@ function mapRowToTelemetryRecord(row: typeof telemetryRecords.$inferSelect) {
     potenzaAssorbitaKw: potenza,
     macchinari,
     calcoli: Array.isArray(row.calcoliJson) ? row.calcoliJson : [],
+    encyclopediaId: row.encyclopediaId || undefined,
+    templateCode: row.templateCode || undefined,
+    machineInstanceId: row.machineInstanceId || undefined,
+    universalMetrics: row.universalMetricsJson || undefined,
   };
 }
 
@@ -231,6 +239,11 @@ export async function upsertTelemetryRecordsSql(
         baieRitardoMin: clampNum(baie?.ritardoMinuti, 12, 0, 10000),
         macchinariJson: rec.macchinari || {},
         calcoliJson: compactCalcoli,
+        encyclopediaId: rec.encyclopediaId ? String(rec.encyclopediaId).slice(0, 64) : null,
+        templateCode: rec.templateCode ? String(rec.templateCode).slice(0, 40) : null,
+        machineInstanceId: rec.machineInstanceId ? String(rec.machineInstanceId).slice(0, 80) : null,
+        universalMetricsJson:
+          rec.universalMetrics && typeof rec.universalMetrics === 'object' ? rec.universalMetrics : null,
       };
 
       const res = await db
@@ -399,6 +412,10 @@ export async function compactTelemetryRecordsSql(
         baieRitardoMin: clampNum(Math.round(maxOf(r => r.baieRitardoMin)), 12, 0, 10000),
         macchinariJson: items[items.length - 1].macchinariJson || {},
         calcoliJson: items[items.length - 1].calcoliJson || [],
+        encyclopediaId: items[items.length - 1].encyclopediaId || null,
+        templateCode: items[items.length - 1].templateCode || null,
+        machineInstanceId: items[items.length - 1].machineInstanceId || null,
+        universalMetricsJson: items[items.length - 1].universalMetricsJson || null,
       };
 
       await db
@@ -447,6 +464,7 @@ export async function upsertPlantOverrideSql(params: {
   sourceLabel: string;
   fileNames: string[];
   inputsMap: Record<string, any>;
+  machineOverrides?: Record<string, any>;
 }): Promise<void> {
   try {
     await ensureDatabaseReady();
@@ -456,6 +474,10 @@ export async function upsertPlantOverrideSql(params: {
       .slice(0, 10)
       .map(f => String(f || 'telemetry.csv').slice(0, 120));
     const cleanInputs = params.inputsMap && typeof params.inputsMap === 'object' ? params.inputsMap : {};
+    const cleanMachineOverrides =
+      params.machineOverrides && typeof params.machineOverrides === 'object'
+        ? params.machineOverrides
+        : null;
 
     await db
       .insert(plantOverrides)
@@ -468,6 +490,7 @@ export async function upsertPlantOverrideSql(params: {
         fileNames: boundedFiles,
         paramCount: Object.keys(cleanInputs).length,
         inputsJson: cleanInputs,
+        machineOverridesJson: cleanMachineOverrides,
       })
       .onConflictDoUpdate({
         target: plantOverrides.id,
@@ -476,6 +499,7 @@ export async function upsertPlantOverrideSql(params: {
           fileNames: boundedFiles,
           paramCount: Object.keys(cleanInputs).length,
           inputsJson: cleanInputs,
+          ...(cleanMachineOverrides ? { machineOverridesJson: cleanMachineOverrides } : {}),
           updatedAt: new Date(),
         },
       });
@@ -490,6 +514,7 @@ export async function getPlantOverrideSql(
   stabilimentoId: string
 ): Promise<{
   inputsMap: Record<string, any>;
+  machineOverrides?: Record<string, any>;
   fileNames: string[];
   sourceLabel: string;
 } | null> {
@@ -515,11 +540,18 @@ export async function getPlantOverrideSql(
     const latest = sorted[0];
     const inputsMap =
       latest.inputsJson && typeof latest.inputsJson === 'object' ? latest.inputsJson : {};
+    const machineOverrides =
+      latest.machineOverridesJson && typeof latest.machineOverridesJson === 'object'
+        ? latest.machineOverridesJson
+        : undefined;
 
-    if (Object.keys(inputsMap).length === 0) return null;
+    if (Object.keys(inputsMap).length === 0 && (!machineOverrides || Object.keys(machineOverrides).length === 0)) {
+      return null;
+    }
 
     return {
       inputsMap,
+      machineOverrides,
       fileNames: Array.isArray(latest.fileNames) ? latest.fileNames.map(String) : [],
       sourceLabel: latest.sourceLabel || 'Cloud SQL',
     };
@@ -580,6 +612,9 @@ export interface WeeklyPlantAggregation {
   machineryStats: Array<{
     machineKey: string;
     nome: string;
+    encyclopediaId?: string;
+    templateCode?: string;
+    machineInstanceId?: string;
     avgVibG: number;
     peakVibG: number;
     avgTempC: number;
@@ -588,6 +623,7 @@ export interface WeeklyPlantAggregation {
     peakRpm: number;
     minSoc: number;
     alarmHits: number;
+    universalSummary?: Record<string, { avg: number; max: number }>;
   }>;
   latestMacchinari: Record<string, any>;
 }
@@ -667,48 +703,153 @@ export async function aggregateWeeklyPlantDataSql(
     string,
     {
       nome: string;
+      encyclopediaId?: string;
+      templateCode?: string;
+      machineInstanceId?: string;
       vibs: number[];
       temps: number[];
       rpms: number[];
       socs: number[];
       alarms: number;
+      universalNums: Map<string, number[]>;
     }
   >();
+
+  const ensureMacEntry = (
+    mKey: string,
+    defaults: { nome?: string; encyclopediaId?: string; templateCode?: string; machineInstanceId?: string }
+  ) => {
+    const existing = macMap.get(mKey);
+    if (existing) {
+      if (defaults.encyclopediaId && !existing.encyclopediaId) existing.encyclopediaId = defaults.encyclopediaId;
+      if (defaults.templateCode && !existing.templateCode) existing.templateCode = defaults.templateCode;
+      if (defaults.machineInstanceId && !existing.machineInstanceId) existing.machineInstanceId = defaults.machineInstanceId;
+      if (defaults.nome && existing.nome === mKey) existing.nome = defaults.nome;
+      return existing;
+    }
+    const created = {
+      nome: String(defaults.nome || mKey),
+      encyclopediaId: defaults.encyclopediaId,
+      templateCode: defaults.templateCode,
+      machineInstanceId: defaults.machineInstanceId,
+      vibs: [] as number[],
+      temps: [] as number[],
+      rpms: [] as number[],
+      socs: [] as number[],
+      alarms: 0,
+      universalNums: new Map<string, number[]>(),
+    };
+    macMap.set(mKey, created);
+    return created;
+  };
 
   for (const row of rows) {
     const macObj = row.macchinariJson && typeof row.macchinariJson === 'object' ? row.macchinariJson : {};
     for (const [mKey, mVal] of Object.entries(macObj)) {
       if (!mVal || typeof mVal !== 'object') continue;
-      const entry = macMap.get(mKey) || {
-        nome: String((mVal as any).nome || mKey),
-        vibs: [],
-        temps: [],
-        rpms: [],
-        socs: [],
-        alarms: 0,
-      };
-      if (typeof (mVal as any).vibrazioneG === 'number') entry.vibs.push((mVal as any).vibrazioneG);
-      if (typeof (mVal as any).temperaturaC === 'number') entry.temps.push((mVal as any).temperaturaC);
-      if (typeof (mVal as any).velocitaRpm === 'number') entry.rpms.push((mVal as any).velocitaRpm);
-      if (typeof (mVal as any).batteriaSoC === 'number') entry.socs.push((mVal as any).batteriaSoC);
-      if (String((mVal as any).stato || '').toUpperCase().includes('ALLARM')) entry.alarms += 1;
-      macMap.set(mKey, entry);
+      const mv = mVal as any;
+      const entry = ensureMacEntry(mKey, {
+        nome: String(mv.nome || mKey),
+        encyclopediaId: mv.encyclopediaId ? String(mv.encyclopediaId) : undefined,
+        templateCode: mv.templateCode ? String(mv.templateCode) : undefined,
+        machineInstanceId: mv.machineInstanceId ? String(mv.machineInstanceId) : undefined,
+      });
+      if (typeof mv.vibrazioneG === 'number') entry.vibs.push(mv.vibrazioneG);
+      if (typeof mv.temperaturaC === 'number') entry.temps.push(mv.temperaturaC);
+      if (typeof mv.velocitaRpm === 'number') entry.rpms.push(mv.velocitaRpm);
+      if (typeof mv.batteriaSoC === 'number') entry.socs.push(mv.batteriaSoC);
+      if (String(mv.stato || '').toUpperCase().includes('ALLARM')) entry.alarms += 1;
+    }
+
+    const uMetrics =
+      row.universalMetricsJson && typeof row.universalMetricsJson === 'object'
+        ? (row.universalMetricsJson as Record<string, any>)
+        : null;
+    if (uMetrics) {
+      const machinesMap =
+        uMetrics.machines && typeof uMetrics.machines === 'object' && !Array.isArray(uMetrics.machines)
+          ? (uMetrics.machines as Record<string, any>)
+          : null;
+
+      if (machinesMap) {
+        for (const [mKey, bucket] of Object.entries(machinesMap)) {
+          if (!bucket || typeof bucket !== 'object') continue;
+          const entry = ensureMacEntry(mKey, {
+            nome: String(bucket.machineName || bucket.nome || mKey),
+            encyclopediaId: bucket.encyclopediaId ? String(bucket.encyclopediaId) : row.encyclopediaId || undefined,
+            templateCode: bucket.templateCode ? String(bucket.templateCode) : row.templateCode || undefined,
+            machineInstanceId: bucket.machineInstanceId ? String(bucket.machineInstanceId) : mKey,
+          });
+          const metricsObj = bucket.metrics && typeof bucket.metrics === 'object' ? bucket.metrics : {};
+          for (const [metricKey, rawVal] of Object.entries(metricsObj)) {
+            if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+              const arr = entry.universalNums.get(metricKey) || [];
+              arr.push(rawVal);
+              entry.universalNums.set(metricKey, arr);
+              if (metricKey.includes('vibraz')) entry.vibs.push(rawVal);
+              else if (metricKey.includes('temp')) entry.temps.push(rawVal);
+              else if (metricKey.includes('rpm')) entry.rpms.push(rawVal);
+              else if (metricKey.includes('soc')) entry.socs.push(rawVal);
+            }
+          }
+          if (
+            String(bucket.operationalState || '').toUpperCase().includes('FAULT') ||
+            String(bucket.operationalState || '').toUpperCase().includes('ALLARM')
+          ) {
+            entry.alarms += 1;
+          }
+        }
+      } else if (row.machineInstanceId || row.encyclopediaId || row.templateCode) {
+        const key = String(row.machineInstanceId || row.encyclopediaId || row.templateCode);
+        const entry = ensureMacEntry(key, {
+          nome: String(uMetrics.machineName || key),
+          encyclopediaId: row.encyclopediaId || undefined,
+          templateCode: row.templateCode || undefined,
+          machineInstanceId: row.machineInstanceId || undefined,
+        });
+        for (const [metricKey, rawVal] of Object.entries(uMetrics)) {
+          if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+            const arr = entry.universalNums.get(metricKey) || [];
+            arr.push(rawVal);
+            entry.universalNums.set(metricKey, arr);
+            if (metricKey.includes('vibraz')) entry.vibs.push(rawVal);
+            else if (metricKey.includes('temp')) entry.temps.push(rawVal);
+            else if (metricKey.includes('rpm')) entry.rpms.push(rawVal);
+            else if (metricKey.includes('soc')) entry.socs.push(rawVal);
+          }
+        }
+      }
     }
   }
 
   const avgArr = (arr: number[], fb = 0) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : fb);
-  const machineryStats = Array.from(macMap.entries()).map(([machineKey, item]) => ({
-    machineKey,
-    nome: item.nome,
-    avgVibG: Number(avgArr(item.vibs, 0).toFixed(2)),
-    peakVibG: item.vibs.length ? Number(Math.max(...item.vibs).toFixed(2)) : 0,
-    avgTempC: Number(avgArr(item.temps, 0).toFixed(1)),
-    peakTempC: item.temps.length ? Number(Math.max(...item.temps).toFixed(1)) : 0,
-    avgRpm: Number(avgArr(item.rpms, 0).toFixed(1)),
-    peakRpm: item.rpms.length ? Number(Math.max(...item.rpms).toFixed(1)) : 0,
-    minSoc: item.socs.length ? Math.round(Math.min(...item.socs)) : 100,
-    alarmHits: item.alarms,
-  }));
+  const machineryStats = Array.from(macMap.entries()).map(([machineKey, item]) => {
+    const universalSummary: Record<string, { avg: number; max: number }> = {};
+    for (const [k, nums] of item.universalNums.entries()) {
+      if (nums.length > 0 && Object.keys(universalSummary).length < 6) {
+        universalSummary[k] = {
+          avg: Number(avgArr(nums, 0).toFixed(2)),
+          max: Number(Math.max(...nums).toFixed(2)),
+        };
+      }
+    }
+    return {
+      machineKey,
+      nome: item.nome,
+      encyclopediaId: item.encyclopediaId,
+      templateCode: item.templateCode,
+      machineInstanceId: item.machineInstanceId,
+      avgVibG: Number(avgArr(item.vibs, 0).toFixed(2)),
+      peakVibG: item.vibs.length ? Number(Math.max(...item.vibs).toFixed(2)) : 0,
+      avgTempC: Number(avgArr(item.temps, 0).toFixed(1)),
+      peakTempC: item.temps.length ? Number(Math.max(...item.temps).toFixed(1)) : 0,
+      avgRpm: Number(avgArr(item.rpms, 0).toFixed(1)),
+      peakRpm: item.rpms.length ? Number(Math.max(...item.rpms).toFixed(1)) : 0,
+      minSoc: item.socs.length ? Math.round(Math.min(...item.socs)) : 100,
+      alarmHits: item.alarms,
+      ...(Object.keys(universalSummary).length > 0 ? { universalSummary } : {}),
+    };
+  });
 
   return {
     stabilimentoId: cleanPlant,

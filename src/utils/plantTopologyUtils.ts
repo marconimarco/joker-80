@@ -355,7 +355,37 @@ export function addMachineToPlant(plant: FactoryTenant, machine: MachineAsset): 
     }
   });
 
-  const updatedTopology = buildTopologyWithNodes(activeNodes, updatedMachines, plant.id || plant.nome, plant.plantTopology);
+  const p = (plant.id || plant.nome || 'E80').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'E80';
+  const existingFleet = plant.plantTopology?.flottaAgv || [];
+  const isMobileUnit =
+    machine.nodeType === 'Veicolo Mobile' ||
+    (mapMachineTipoToNodeKey(machine.tipo, machine.nome) === 'FLOTTA_LGV' &&
+      machine.tipo !== 'STAZIONE_FAST_CHARGE');
+
+  let updatedFleet = existingFleet;
+  if (isMobileUnit) {
+    const newAgvId = `AGV_${p}_${String(existingFleet.length + 1).padStart(2, '0')}`;
+    const agvStatus: AgvVehicle['stato'] =
+      machine.stato === 'STANDBY' ? 'IN_CARICA' : machine.stato === 'ALLARME' ? 'IDLE' : 'MISSIONE';
+    updatedFleet = [
+      ...existingFleet,
+      {
+        id: newAgvId,
+        modello: machine.manufacturer ? `${machine.manufacturer} — ${machine.nome}` : machine.nome,
+        batteriaSoC: 94,
+        temperatura: 31.5,
+        posizione: machine.reparto || 'Corsia Logistica',
+        stato: agvStatus,
+        deepData: buildAgvDeepData(newAgvId, 94, 31.5)
+      }
+    ];
+  }
+
+  const baseTopology = plant.plantTopology
+    ? { ...plant.plantTopology, flottaAgv: updatedFleet }
+    : undefined;
+
+  const updatedTopology = buildTopologyWithNodes(activeNodes, updatedMachines, plant.id || plant.nome, baseTopology);
   return {
     ...plant,
     plantTopology: updatedTopology

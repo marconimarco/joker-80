@@ -1217,5 +1217,311 @@ def esegui_calcolo_21_raptor(grado_qualita_stampa_iso: str = "CLASSE_A", contras
 if __name__ == '__main__':
     print(esegui_calcolo_21_raptor())
 `
+  },
+
+  22: {
+    calcId: 22,
+    title: "Quantum Optimal Control (QOC) - Smart Track Dynamics",
+    module: "SDM Levitazione Magnetica & Motori Lineari (TPL_05)",
+    targetQpu: "NVIDIA CUDA-Q / QPU Gate-Based",
+    framework: "cudaq (QOC Stability Kernel)",
+    qubits: 4,
+    entanglement: "Facoltativo / Controllo Interno Mover",
+    fileName: "calcolo_22_smart_track_qoc.py",
+    description: "Controllo dinamico QOC per sistemi Smart Track (XTS, XPlanar, ACOPOStrak/6D, FLOW6D, iTRAK): errore di inseguimento mover, gap di levitazione e temperatura statore.",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def smart_track_qoc_kernel(theta_err: float, theta_temp: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_err, q[0])
+    cudaq.ry(theta_temp, q[1])
+    cudaq.x.ctrl(q[0], q[2])
+    cudaq.x.ctrl(q[1], q[3])
+
+def esegui_calcolo_22_smart_track(mover_attivi: int = 24, velocita_mover_ms: float = 4.0, temp_statore_c: float = 44.8, errore_inseguimento_um: float = 12.0, gap_levitazione_mm: float = 2.5) -> Dict[str, Any]:
+    mover = max(1, int(mover_attivi))
+    vel = max(0.0, float(velocita_mover_ms))
+    t_stat = float(temp_statore_c)
+    err_um = max(0.0, float(errore_inseguimento_um))
+    gap_mm = max(0.0, float(gap_levitazione_mm))
+    theta_e = float(np.clip((err_um / 120.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_t = float(np.clip((t_stat / 90.0) * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(smart_track_qoc_kernel, theta_e, theta_t, shots=100)
+    is_crit = (t_stat > 75.0) or (err_um > 100.0) or (gap_mm < 1.0)
+    is_warn = (not is_crit) and ((t_stat > 60.0) or (err_um > 50.0) or (gap_mm < 1.6))
+    stabilita_pct = round(max(15.0, min(99.8, 99.2 - err_um * 0.35 - max(0.0, t_stat - 45.0) * 0.9 - max(0.0, 2.0 - gap_mm) * 18.0)), 1)
+    return {
+        "calcolo": "Quantum Optimal Control (QOC) - Smart Track Dynamics",
+        "mover_attivi": mover,
+        "velocita_mover_ms": vel,
+        "temp_statore_c": t_stat,
+        "errore_inseguimento_um": err_um,
+        "gap_levitazione_mm": gap_mm,
+        "stabilita_levitazione_pct": stabilita_pct,
+        "stato_track": "CRITICO - Derating / Collisione Mover" if is_crit else ("ATTENZIONE - Deriva Termica / Inseguimento" if is_warn else "OTTIMALE - Levitazione Stabile"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_22_smart_track())
+`
+  },
+
+  23: {
+    calcId: 23,
+    title: "Quantum Annealing (QAOA) - Processo & Qualità OEM",
+    module: "MIP Macchine OEM (CNC, Presse, Forni, Estrusori) (TPL_06)",
+    targetQpu: "Quantum Annealer / NVIDIA CUDA-Q",
+    framework: "cudaq (QAOA Process Quality)",
+    qubits: 4,
+    entanglement: "CNOT Obbligatorio (Processo OEM ⟷ Scarti)",
+    fileName: "calcolo_23_oem_process_qaoa.py",
+    description: "Ottimizzazione termo-meccanica per presse SACMI, linee Bühler, centri CNC e forni: pressione, temperatura, scostamento geometrico e scarti attesi.",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def oem_process_qaoa_kernel(theta_p: float, theta_t: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_p, q[0])
+    cudaq.ry(theta_t, q[2])
+    cudaq.x.ctrl(q[0], q[1])
+    cudaq.x.ctrl(q[2], q[3])
+
+def esegui_calcolo_23_oem_process(mandrino_rpm: float = 12000.0, pressione_pressa_bar: float = 240.0, temperatura_processo_c: float = 58.2, scostamento_contorno_um: float = 2.1, scarti_pct: float = 0.15) -> Dict[str, Any]:
+    rpm = max(0.0, float(mandrino_rpm))
+    press = max(0.0, float(pressione_pressa_bar))
+    temp = float(temperatura_processo_c)
+    scost = max(0.0, float(scostamento_contorno_um))
+    scarti = max(0.0, float(scarti_pct))
+    theta_p = float(np.clip((press / 320.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_t = float(np.clip((temp / 130.0) * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(oem_process_qaoa_kernel, theta_p, theta_t, shots=100)
+    is_crit = (scarti > 5.0) or (temp > 110.0) or (scost > 25.0)
+    is_warn = (not is_crit) and ((scarti > 2.0) or (temp > 85.0) or (scost > 10.0))
+    resa_pct = round(max(10.0, min(99.9, 100.0 - scarti - max(0.0, scost - 3.0) * 0.45)), 2)
+    return {
+        "calcolo": "Quantum Annealing (QAOA) - Processo & Qualità OEM",
+        "mandrino_rpm": rpm,
+        "pressione_pressa_bar": press,
+        "temperatura_processo_c": temp,
+        "scostamento_contorno_um": scost,
+        "scarti_pct": scarti,
+        "resa_qualita_pct": resa_pct,
+        "stato_processo": "CRITICO - Deriva Qualità / Fuori Tolleranza" if is_crit else ("ATTENZIONE - Deriva Termica / Scarti" if is_warn else "OTTIMALE - Processo OEM Conforme"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_23_oem_process())
+`
+  },
+
+  24: {
+    calcId: 24,
+    title: "Quantum Harmonic Diagnosis - Fluidi, Pompe & Cavitazione",
+    module: "ECS Fluidi, Valvole & Pneumatica (TPL_08)",
+    targetQpu: "NVIDIA CUDA-Q / QPU Gate-Based",
+    framework: "cudaq (Harmonic Cavitation Estimator)",
+    qubits: 4,
+    entanglement: "Facoltativo / Diagnostica Circuito Fluidi",
+    fileName: "calcolo_24_fluids_harmonic.py",
+    description: "Rilevamento cavitazione pompe, perdite aria compressa e deriva termica fluidi per valvole e impianti GEA, Festo, SMC, Bürkert, Parker.",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def fluids_harmonic_kernel(theta_v: float, theta_p: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_v, q[0])
+    cudaq.ry(theta_p, q[1])
+    cudaq.x.ctrl(q[0], q[2])
+    cudaq.x.ctrl(q[1], q[3])
+
+def esegui_calcolo_24_fluidi(pressione_linea_bar: float = 6.1, portata_fluido_l_h: float = 18500.0, temperatura_fluido_c: float = 18.5, perdita_aria_nl_min: float = 3.4, vibrazione_pompa_g: float = 0.28) -> Dict[str, Any]:
+    press = max(0.0, float(pressione_linea_bar))
+    portata = max(0.0, float(portata_fluido_l_h))
+    temp = float(temperatura_fluido_c)
+    perdita = max(0.0, float(perdita_aria_nl_min))
+    vib = max(0.0, float(vibrazione_pompa_g))
+    theta_v = float(np.clip((vib / 1.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_p = float(np.clip((press / 10.0) * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(fluids_harmonic_kernel, theta_v, theta_p, shots=100)
+    is_crit = (vib > 0.70) or (press < 3.5) or (temp > 85.0)
+    is_warn = (not is_crit) and ((vib > 0.45) or (perdita > 15.0) or (temp > 65.0) or (press < 4.5))
+    rischio_cavitazione_pct = round(max(1.0, min(99.0, vib * 75.0 + max(0.0, 5.0 - press) * 18.0 + max(0.0, temp - 40.0) * 0.6)), 1)
+    return {
+        "calcolo": "Quantum Harmonic Diagnosis - Fluidi, Pompe & Cavitazione",
+        "pressione_linea_bar": press,
+        "portata_fluido_l_h": portata,
+        "temperatura_fluido_c": temp,
+        "perdita_aria_nl_min": perdita,
+        "vibrazione_pompa_g": vib,
+        "rischio_cavitazione_pct": rischio_cavitazione_pct,
+        "stato_circuito": "CRITICO - Rischio Cavitazione / Caduta Pressione" if is_crit else ("ATTENZIONE - Vibrazione / Perdite Aria" if is_warn else "OTTIMALE - Circuito Fluidi Regolare"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_24_fluidi())
+`
+  },
+
+  25: {
+    calcId: 25,
+    title: "Quantum State Estimation - Strumentazione & Bilancio Massa",
+    module: "MIP Strumentazione di Campo & Analizzatori (TPL_09)",
+    targetQpu: "NVIDIA CUDA-Q / QPU IonQ",
+    framework: "cudaq (Quantum State Estimation)",
+    qubits: 4,
+    entanglement: "CNOT Obbligatorio (Strumentazione ⟷ Processo)",
+    fileName: "calcolo_25_instrumentation_estimation.py",
+    description: "Coerenza tra portata massica Coriolis, livello serbatoio radar, pressione processo e analizzatori pH/conducibilità (E+H, VEGA, KROHNE, WIKA).",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def instrumentation_estimation_kernel(theta_l: float, theta_ph: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_l, q[0])
+    cudaq.ry(theta_ph, q[2])
+    cudaq.x.ctrl(q[0], q[1])
+    cudaq.x.ctrl(q[2], q[3])
+
+def esegui_calcolo_25_strumentazione(portata_massica_kg_h: float = 8950.0, livello_serbatoio_pct: float = 74.2, pressione_processo_bar: float = 3.15, ph_valore: float = 6.85, conducibilita_ms_cm: float = 1.42) -> Dict[str, Any]:
+    portata = max(0.0, float(portata_massica_kg_h))
+    livello = float(np.clip(livello_serbatoio_pct, 0.0, 100.0))
+    press = max(0.0, float(pressione_processo_bar))
+    ph = float(np.clip(ph_valore, 0.0, 14.0))
+    cond = max(0.0, float(conducibilita_ms_cm))
+    theta_l = float(np.clip((livello / 100.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_ph = float(np.clip((ph / 14.0) * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(instrumentation_estimation_kernel, theta_l, theta_ph, shots=100)
+    is_crit = (livello < 5.0) or (livello > 97.0) or (press > 18.0) or (ph < 4.5) or (ph > 9.5)
+    is_warn = (not is_crit) and ((livello < 15.0) or (livello > 90.0) or (press > 12.0) or (ph < 5.5) or (ph > 8.5))
+    coerenza_pct = round(max(10.0, min(99.9, 99.0 - abs(ph - 7.0) * 6.5 - max(0.0, press - 6.0) * 2.2 - (12.0 if (livello < 10 or livello > 95) else 0.0))), 1)
+    return {
+        "calcolo": "Quantum State Estimation - Strumentazione & Bilancio Massa",
+        "portata_massica_kg_h": portata,
+        "livello_serbatoio_pct": livello,
+        "pressione_processo_bar": press,
+        "ph_valore": ph,
+        "conducibilita_ms_cm": cond,
+        "coerenza_misure_pct": coerenza_pct,
+        "stato_bilancio": "CRITICO - Limite Serbatoio / pH / Pressione" if is_crit else ("ATTENZIONE - Deriva Chimico-Fisica" if is_warn else "OTTIMALE - Bilancio Massa Coerente"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_25_strumentazione())
+`
+  },
+
+  26: {
+    calcId: 26,
+    title: "Quantum Time-Series Anomaly - Salute PLC, Bus & Rete OT",
+    module: "SDM Controllo SW, PLC/DCS & Fieldbus (TPL_10)",
+    targetQpu: "NVIDIA CUDA-Q / QPU Gate-Based",
+    framework: "cudaq (Time-Series OT Anomaly)",
+    qubits: 4,
+    entanglement: "CNOT Obbligatorio (PLC/Bus ⟷ Termica Quadro)",
+    fileName: "calcolo_26_plc_anomaly.py",
+    description: "Rilevamento anomalie cicliche su PLC/DCS/IPC e bus industriali (Siemens WinCC, Rockwell FTView, Beckhoff TwinCAT, SM.I.LE80).",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def plc_anomaly_kernel(theta_scan: float, theta_cpu: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_scan, q[0])
+    cudaq.ry(theta_cpu, q[2])
+    cudaq.x.ctrl(q[0], q[1])
+    cudaq.x.ctrl(q[2], q[3])
+
+def esegui_calcolo_26_plc_bus(scan_time_ms: float = 1.8, cpu_load_pct: float = 42.0, nodi_bus_attivi: int = 64, errori_bus: int = 0, temp_quadro_o_igbt_c: float = 41.2) -> Dict[str, Any]:
+    scan = max(0.0, float(scan_time_ms))
+    cpu = float(np.clip(cpu_load_pct, 0.0, 100.0))
+    nodi = max(0, int(nodi_bus_attivi))
+    err_bus = max(0, int(errori_bus))
+    temp = float(temp_quadro_o_igbt_c)
+    theta_s = float(np.clip((scan / 25.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_c = float(np.clip((cpu / 100.0) * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(plc_anomaly_kernel, theta_s, theta_c, shots=100)
+    is_crit = (scan > 20.0) or (cpu > 90.0) or (err_bus >= 10) or (temp > 70.0)
+    is_warn = (not is_crit) and ((scan > 10.0) or (cpu > 75.0) or (err_bus >= 3) or (temp > 55.0))
+    salute_pct = round(max(10.0, min(99.9, 100.0 - max(0.0, cpu - 50.0) * 0.7 - max(0.0, scan - 4.0) * 2.2 - err_bus * 3.5 - max(0.0, temp - 45.0) * 0.8)), 1)
+    return {
+        "calcolo": "Quantum Time-Series Anomaly - Salute PLC, Bus & Rete OT",
+        "scan_time_ms": scan,
+        "cpu_load_pct": cpu,
+        "nodi_bus_attivi": nodi,
+        "errori_bus": err_bus,
+        "temp_quadro_o_igbt_c": temp,
+        "indice_salute_ot_pct": salute_pct,
+        "stato_controllo": "CRITICO - Sovraccarico PLC / Errori Bus" if is_crit else ("ATTENZIONE - Latenza / Temp Quadro Elevata" if is_warn else "OTTIMALE - Rete Controllo Stabile"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_26_plc_bus())
+`
+  },
+
+  27: {
+    calcId: 27,
+    title: "Quantum Cross-Flow Optimizer - Bilanciamento End-to-End Impianto",
+    module: "WMS / Multi-Reparto End-to-End (TPL_01..TPL_10)",
+    targetQpu: "Quantum Annealer / NVIDIA CUDA-Q",
+    framework: "cudaq (Cross-Flow OEE Optimizer)",
+    qubits: 4,
+    entanglement: "CNOT Obbligatorio (Produzione ⟷ Logistica ⟷ Energia)",
+    fileName: "calcolo_27_cross_flow_optimizer.py",
+    description: "Bilanciamento globale multi-reparto tra macchine OEM/Track, fluidi, qualità, magazzini automatici e fine linea per massimizzare l'OEE di stabilimento.",
+    pythonCode: `import cudaq
+import numpy as np
+from typing import Dict, Any
+
+@cudaq.kernel
+def cross_flow_optimizer_kernel(theta_oee: float, theta_buf: float):
+    q = cudaq.qvector(4)
+    cudaq.ry(theta_oee, q[0])
+    cudaq.ry(theta_buf, q[2])
+    cudaq.x.ctrl(q[0], q[1])
+    cudaq.x.ctrl(q[2], q[3])
+
+def esegui_calcolo_27_cross_flow(oee_impianto_pct: float = 91.2, cadenza_pezzi_ora: float = 1800.0, scarti_pct: float = 0.45, potenza_erogata_totale_kw: float = 88.5, saturazione_buffer: float = 0.58) -> Dict[str, Any]:
+    oee = float(np.clip(oee_impianto_pct, 0.0, 100.0))
+    cadenza = max(0.0, float(cadenza_pezzi_ora))
+    scarti = max(0.0, float(scarti_pct))
+    pot_kw = max(0.0, float(potenza_erogata_totale_kw))
+    buf = float(np.clip(saturazione_buffer, 0.0, 1.0))
+    theta_o = float(np.clip((oee / 100.0) * np.pi, 0.1, np.pi - 0.1))
+    theta_b = float(np.clip(buf * np.pi, 0.1, np.pi - 0.1))
+    counts = cudaq.sample(cross_flow_optimizer_kernel, theta_o, theta_b, shots=100)
+    is_crit = (oee < 65.0) or (scarti > 5.0) or (buf >= 0.90)
+    is_warn = (not is_crit) and ((oee < 80.0) or (scarti > 2.5) or (buf >= 0.78))
+    equilibrio_pct = round(max(10.0, min(99.9, oee * 0.65 + (100.0 - scarti * 8.0) * 0.2 + (1.0 - buf) * 15.0)), 1)
+    return {
+        "calcolo": "Quantum Cross-Flow Optimizer - Bilanciamento End-to-End Impianto",
+        "oee_impianto_pct": oee,
+        "cadenza_pezzi_ora": cadenza,
+        "scarti_pct": scarti,
+        "potenza_erogata_totale_kw": pot_kw,
+        "saturazione_buffer": buf,
+        "indice_equilibrio_impianto_pct": equilibrio_pct,
+        "stato_flusso": "CRITICO - Sbilanciamento End-to-End Impianto" if is_crit else ("ATTENZIONE - Deriva OEE / Buffer" if is_warn else "OTTIMALE - Impianto Bilanciato"),
+        "stato_qubit": counts.most_probable()
+    }
+
+if __name__ == '__main__':
+    print(esegui_calcolo_27_cross_flow())
+`
   }
 };

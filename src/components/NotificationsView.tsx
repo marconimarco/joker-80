@@ -59,14 +59,14 @@ export const NotificationsView: React.FC<Props> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold text-white font-mono flex items-center gap-1.5">
-                  Centro Notifiche & Diagnostica Real-Time 21 Calcoli
+                  Centro Notifiche & Diagnostica Real-Time 27 Calcoli
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
                   {activeTenant.nome}
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-sans mt-0.5">
-                Download automatico della telemetria dei nodi industriali ed elaborazione simultanea di tutti i 21 circuiti quantistici.
+                Download automatico della telemetria dei nodi industriali ed elaborazione simultanea di tutti i 27 circuiti quantistici.
               </p>
             </div>
           </div>
@@ -86,7 +86,14 @@ export const NotificationsView: React.FC<Props> = ({
             <div className="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
               <div>
                 <span className="text-[10px] font-mono text-slate-400 uppercase block">Calcoli Eseguiti</span>
-                <span className="text-sm font-bold text-white font-mono">{summary.calcoliEseguiti} / 21</span>
+                <span className="text-sm font-bold text-white font-mono">
+                  {summary.calcoliEseguiti} / 27
+                  {(summary.nonApplicabiliCount || 0) > 0 && (
+                    <span className="text-[10px] text-slate-400 font-normal ml-1.5">
+                      ({summary.nonApplicabiliCount} n/a)
+                    </span>
+                  )}
+                </span>
               </div>
               <Cpu className="w-4 h-4 text-cyan-400" />
             </div>
@@ -192,7 +199,7 @@ export const NotificationsView: React.FC<Props> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Tutti (21)
+                Tutti (27)
               </button>
             </div>
           </div>
@@ -204,7 +211,7 @@ export const NotificationsView: React.FC<Props> = ({
                 <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                 <div className="text-center font-mono">
                   <p className="text-sm font-semibold text-white">Download telemetria gateway {activeTenant.endpoint}...</p>
-                  <p className="text-xs text-slate-400">Esecuzione dei 21 circuiti quantistici su NVIDIA CUDA-Q...</p>
+                  <p className="text-xs text-slate-400">Esecuzione dei 27 circuiti quantistici su NVIDIA CUDA-Q...</p>
                 </div>
               </div>
             ) : filteredNotifs.length === 0 ? (
@@ -218,6 +225,7 @@ export const NotificationsView: React.FC<Props> = ({
                 const isSelected = selectedNotif?.id === notif.id;
                 const isCritico = notif.livelloAllarme === 'CRITICO';
                 const isAttenzione = notif.livelloAllarme === 'ATTENZIONE';
+                const isNonApplicabile = notif.livelloAllarme === 'NON_APPLICABILE';
 
                 return (
                   <div
@@ -233,6 +241,8 @@ export const NotificationsView: React.FC<Props> = ({
                         ? 'bg-rose-950/15 border-rose-500/40 hover:bg-rose-950/25 hover:border-rose-400'
                         : isAttenzione
                         ? 'bg-amber-950/15 border-amber-500/40 hover:bg-amber-950/25 hover:border-amber-400'
+                        : isNonApplicabile
+                        ? 'bg-slate-900/40 border-slate-800 hover:bg-slate-900/70 hover:border-slate-700 opacity-80'
                         : 'bg-slate-950/40 border-slate-800/80 hover:bg-slate-900/60 hover:border-slate-700'
                     }`}
                   >
@@ -245,6 +255,10 @@ export const NotificationsView: React.FC<Props> = ({
                         ) : isAttenzione ? (
                           <span className="p-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/40">
                             <AlertTriangle className="w-3.5 h-3.5" />
+                          </span>
+                        ) : isNonApplicabile ? (
+                          <span className="p-1 rounded bg-slate-800/70 text-slate-400 border border-slate-700">
+                            <Info className="w-3.5 h-3.5" />
                           </span>
                         ) : (
                           <span className="p-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
@@ -273,9 +287,11 @@ export const NotificationsView: React.FC<Props> = ({
                             ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
                             : isAttenzione
                             ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                            : isNonApplicabile
+                            ? 'bg-slate-800/70 text-slate-400 border-slate-700'
                             : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                         }`}>
-                          {notif.livelloAllarme}
+                          {isNonApplicabile ? 'NON APPLICABILE' : notif.livelloAllarme}
                         </span>
                         <span className="text-[10px] font-mono text-slate-500 block mt-1">
                           {notif.timestamp}
@@ -290,7 +306,11 @@ export const NotificationsView: React.FC<Props> = ({
                     {/* Parameter snippet */}
                     <div className="mt-2 pt-2 border-t border-slate-800/60 flex items-center justify-between text-[11px] font-mono">
                       <span className="text-slate-400">
-                        Parametro fuori linea: <code className="text-amber-300 font-bold">{notif.parametroCritico}</code> = <strong className="text-white">{notif.valoreRilevato}</strong>
+                        {isNonApplicabile ? (
+                          <>Stato modulo: <code className="text-slate-300 font-bold">famiglia_assente</code></>
+                        ) : (
+                          <>Parametro fuori linea: <code className="text-amber-300 font-bold">{notif.parametroCritico}</code> = <strong className="text-white">{notif.valoreRilevato}</strong></>
+                        )}
                       </span>
                       <span className="text-cyan-400 flex items-center gap-1 hover:underline">
                         Dettagli <ChevronRight className="w-3 h-3" />
@@ -324,9 +344,11 @@ export const NotificationsView: React.FC<Props> = ({
                         ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
                         : selectedNotif.livelloAllarme === 'ATTENZIONE'
                         ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : selectedNotif.livelloAllarme === 'NON_APPLICABILE'
+                        ? 'bg-slate-800/70 text-slate-400 border-slate-700'
                         : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
                     }`}>
-                      {selectedNotif.livelloAllarme}
+                      {selectedNotif.livelloAllarme === 'NON_APPLICABILE' ? 'NON APPLICABILE' : selectedNotif.livelloAllarme}
                     </span>
                     <span className="text-xs font-mono text-cyan-400 font-bold">
                       Calcolo [{selectedNotif.calcoloId}] - {selectedNotif.calcoloNome}

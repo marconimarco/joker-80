@@ -24,8 +24,23 @@ import { parseFlexibleInput } from '../utils/inputParser';
 import {
   parsePlantCsvContent,
   CANONICAL_CSV_TARGETS,
-  CsvColumnAnalysis
+  CsvColumnAnalysis,
+  PlantMachineRef,
+  MachineExtractedTelemetry
 } from '../utils/csvTelemetryParser';
+import {
+  UNIVERSAL_CSV_TEMPLATES,
+  UNIVERSAL_CSV_TEMPLATE_LIST,
+  UniversalCsvTemplateCode,
+  UniversalStreamType,
+  buildSampleCsvForUniversalTemplate
+} from '../data/universalCsvTemplates';
+import {
+  resolveOemCsvPresetForMachine,
+  buildOemPresetCsvContent,
+  type OemCsvPreset
+} from '../data/oemCsvPresets';
+import { syncPlantOverrideToSql } from '../services/cloudSqlSyncService';
 
 interface Props {
   isOpen: boolean;
@@ -67,6 +82,12 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
   const [columnAnalysis, setColumnAnalysis] = useState<CsvColumnAnalysis[]>([]);
   const [columnOverrides, setColumnOverrides] = useState<Record<string, string>>({});
   const [detectedFormat, setDetectedFormat] = useState<'multi_node' | 'single_machine' | 'vertical_kv' | null>(null);
+  const [detectedUniversalTemplate, setDetectedUniversalTemplate] = useState<UniversalCsvTemplateCode | null>(null);
+  const [detectedStreamType, setDetectedStreamType] = useState<UniversalStreamType | null>(null);
+  const [detectedOemPresetId, setDetectedOemPresetId] = useState<string | null>(null);
+  const [detectedOemPresetLabel, setDetectedOemPresetLabel] = useState<string | null>(null);
+  const [extractedByMachine, setExtractedByMachine] = useState<Record<string, MachineExtractedTelemetry>>({});
+  const [selectedTemplateDownload, setSelectedTemplateDownload] = useState<UniversalCsvTemplateCode>('TPL_01_ROBOTICA');
   const [detectedNodes, setDetectedNodes] = useState<{ existing: string[]; unknown: string[] }>({ existing: [], unknown: [] });
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -83,6 +104,11 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     setColumnAnalysis([]);
     setColumnOverrides({});
     setDetectedFormat(null);
+    setDetectedUniversalTemplate(null);
+    setDetectedStreamType(null);
+    setDetectedOemPresetId(null);
+    setDetectedOemPresetLabel(null);
+    setExtractedByMachine({});
     setDetectedNodes({ existing: [], unknown: [] });
     setSelectedMachineId('AUTO_DETECT');
     setUploadSuccess(null);
@@ -100,35 +126,83 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     }
   }, [isOpen, activeTenant.id]);
 
-  const plantMachines = useMemo(() => {
-    const list: Array<{ id: string; nome: string; categoria: string }> = [];
+  const plantMachines = useMemo<PlantMachineRef[]>(() => {
+    const list: PlantMachineRef[] = [];
     const topo = activeTenant.plantTopology;
     if (!topo) return list;
 
     if (topo.macchinari && topo.macchinari.length > 0) {
       topo.macchinari.forEach(m => {
-        list.push({ id: m.id, nome: m.nome, categoria: 'Macchinario / Linea' });
+        list.push({
+          id: m.id,
+          nome: m.nome,
+          categoria: 'Macchinario / Linea',
+          encyclopediaId: m.encyclopediaId,
+          templateCsv: m.templateCsv,
+          manufacturer: m.manufacturer,
+          tipo: m.tipo
+        });
       });
     }
 
     if (topo.flottaAgv && topo.flottaAgv.length > 0) {
       topo.flottaAgv.forEach(a => {
-        list.push({ id: a.id, nome: `Navetta ${a.id} (${a.modello})`, categoria: 'Flotta LGV / AGV' });
+        list.push({
+          id: a.id,
+          nome: `Navetta ${a.id} (${a.modello})`,
+          categoria: 'Flotta LGV / AGV',
+          encyclopediaId: a.encyclopediaId || 'G3-E80-LGV-01',
+          templateCsv: a.templateCsv || 'TPL_02_VEICOLI_MOBILI',
+          manufacturer: a.manufacturer
+        });
       });
     }
 
     if (topo.baie && topo.baie.length > 0) {
       topo.baie.forEach(b => {
-        list.push({ id: b.id, nome: `${b.nome} (${b.tipo})`, categoria: 'Baia di Carico' });
+        list.push({
+          id: b.id,
+          nome: `${b.nome} (${b.tipo})`,
+          categoria: 'Baia di Carico',
+          templateCsv: 'TPL_03_INTRALOGISTICA'
+        });
       });
     }
 
-    list.push({ id: 'NODO_SMARTSTORE', nome: 'Magazzino Automatico WMS SmartStore', categoria: 'Magazzino Verticale' });
-    list.push({ id: 'NODO_WOODPECKER', nome: 'Ispezione Qualità Pallet Woodpecker', categoria: 'Controllo Qualità' });
-    list.push({ id: 'NODO_RAPTOR', nome: 'Etichettatrice Raptor E80', categoria: 'Fine Linea' });
+    list.push({
+      id: 'NODO_SMARTSTORE',
+      nome: 'Magazzino Automatico WMS SmartStore',
+      categoria: 'Magazzino Verticale',
+      encyclopediaId: 'G3-E80-ASR-01',
+      templateCsv: 'TPL_03_INTRALOGISTICA'
+    });
+    list.push({
+      id: 'NODO_WOODPECKER',
+      nome: 'Ispezione Qualità Pallet Woodpecker',
+      categoria: 'Controllo Qualità',
+      encyclopediaId: 'G3-E80-ISP-01',
+      templateCsv: 'TPL_07_CONTROLLO_QUALITA'
+    });
+    list.push({
+      id: 'NODO_RAPTOR',
+      nome: 'Etichettatrice Raptor E80',
+      categoria: 'Fine Linea',
+      encyclopediaId: 'G3-E80-ETI-01',
+      templateCsv: 'TPL_04_FINE_LINEA'
+    });
 
     return list;
   }, [activeTenant]);
+
+  const selectedMachineObj = useMemo<PlantMachineRef | undefined>(() => {
+    if (selectedMachineId === 'AUTO_DETECT') return undefined;
+    return plantMachines.find(m => m.id === selectedMachineId || m.encyclopediaId === selectedMachineId);
+  }, [plantMachines, selectedMachineId]);
+
+  const activeOemPreset = useMemo<OemCsvPreset | undefined>(() => {
+    if (!selectedMachineObj) return undefined;
+    return resolveOemCsvPresetForMachine(selectedMachineObj);
+  }, [selectedMachineObj]);
 
   if (!isOpen) return null;
 
@@ -176,10 +250,43 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     URL.revokeObjectURL(url);
   };
 
+  const handleDownloadUniversalTemplate = (
+    tplCode: UniversalCsvTemplateCode,
+    stream: UniversalStreamType
+  ) => {
+    const csvContent = buildSampleCsvForUniversalTemplate(tplCode, stream, ';');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const suffix = stream === 'ALLARMI_EVENTI' ? 'allarmi' : 'kpi';
+    link.setAttribute('download', `${tplCode.toLowerCase()}_${suffix}_${activeTenant.id}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadOemPreset = (preset: OemCsvPreset, stream: UniversalStreamType) => {
+    const csvContent = buildOemPresetCsvContent(preset, selectedMachineObj, stream);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    const suffix = stream === 'ALLARMI_EVENTI' ? 'allarmi' : 'kpi';
+    const machineSlug = (selectedMachineObj?.id || 'macchina').toLowerCase().replace(/[^a-z0-9_-]+/g, '_');
+    link.setAttribute('download', `${preset.id.toLowerCase()}_${machineSlug}_${suffix}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
   const processCsvFile = (
     csvText: string,
     overrideMachineId?: string,
-    nextOverrides?: Record<string, string>
+    nextOverrides?: Record<string, string>,
+    fileNameOverride?: string
   ) => {
     try {
       setRawCsvText(csvText);
@@ -187,7 +294,8 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         csvText,
         plantMachines,
         overrideMachineId ?? selectedMachineId,
-        nextOverrides ?? columnOverrides
+        nextOverrides ?? columnOverrides,
+        fileNameOverride ?? file?.name
       );
       setColumns(parsed.columns);
       setDetectedNodes(parsed.detectedNodes);
@@ -195,6 +303,11 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
       setParsedInputs(parsed.extractedInputs);
       setColumnAnalysis(parsed.columnAnalysis);
       setDetectedFormat(parsed.detectedFormat);
+      setDetectedUniversalTemplate(parsed.detectedUniversalTemplate);
+      setDetectedStreamType(parsed.streamType);
+      setDetectedOemPresetId(parsed.detectedOemPresetId || null);
+      setDetectedOemPresetLabel(parsed.detectedOemPresetLabel || null);
+      setExtractedByMachine(parsed.extractedByMachine || {});
       setErrorMessage(null);
       return { rows: parsed.rows, extractedInputs: parsed.extractedInputs };
     } catch (err: any) {
@@ -204,6 +317,11 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
       setColumns([]);
       setColumnAnalysis([]);
       setDetectedFormat(null);
+      setDetectedUniversalTemplate(null);
+      setDetectedStreamType(null);
+      setDetectedOemPresetId(null);
+      setDetectedOemPresetLabel(null);
+      setExtractedByMachine({});
       setDetectedNodes({ existing: [], unknown: [] });
       return null;
     }
@@ -220,7 +338,7 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
   const handleFileLoaded = (selectedFile: File, text: string) => {
     setFile(selectedFile);
     setColumnOverrides({});
-    processCsvFile(text, selectedMachineId, {});
+    processCsvFile(text, selectedMachineId, {}, selectedFile.name);
     setWizardStep(2);
   };
 
@@ -335,12 +453,43 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
       };
 
       localStorage.setItem(`joker_custom_telemetry_${activeTenant.id}`, JSON.stringify(mergedInputs));
+
+      let previousMachineOverrides: Record<string, any> = {};
+      try {
+        const rawMachPrev = localStorage.getItem(`joker_machine_telemetry_${activeTenant.id}`);
+        if (rawMachPrev) {
+          const parsedMach = JSON.parse(rawMachPrev);
+          if (parsedMach && typeof parsedMach === 'object' && !Array.isArray(parsedMach)) {
+            previousMachineOverrides = parsedMach;
+          }
+        }
+      } catch {
+        previousMachineOverrides = {};
+      }
+      const mergedMachineOverrides: Record<string, any> = { ...previousMachineOverrides };
+      for (const [mKey, bucket] of Object.entries(extractedByMachine)) {
+        const prevEntry = mergedMachineOverrides[mKey] || {};
+        mergedMachineOverrides[mKey] = {
+          ...prevEntry,
+          ...bucket,
+          metrics: {
+            ...(prevEntry.metrics || {}),
+            ...(bucket.metrics || {}),
+          },
+          updatedAtIso: new Date().toISOString(),
+        };
+      }
+      localStorage.setItem(`joker_machine_telemetry_${activeTenant.id}`, JSON.stringify(mergedMachineOverrides));
+
+      let updatedFileNames = [file.name];
       try {
         const metaKey = `joker_custom_telemetry_meta_${activeTenant.id}`;
         const rawMeta = localStorage.getItem(metaKey);
         const existingMeta: Array<{
           fileName: string;
           formatType: 'multi_node' | 'single_machine' | 'vertical_kv';
+          universalTemplate?: UniversalCsvTemplateCode;
+          streamType?: UniversalStreamType;
           rowCount: number;
           paramCount: number;
           paramKeys: string[];
@@ -351,6 +500,8 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         const newEntry = {
           fileName: file.name,
           formatType: detectedFormat || formatType,
+          universalTemplate: detectedUniversalTemplate || undefined,
+          streamType: detectedStreamType || undefined,
           rowCount: parsedRows.length,
           paramCount: Object.keys(extractedInputs).length,
           paramKeys: Object.keys(extractedInputs),
@@ -362,6 +513,7 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
           ...safeList.filter(item => item.fileName !== file.name)
         ].slice(0, 8);
         localStorage.setItem(metaKey, JSON.stringify(updatedMeta));
+        updatedFileNames = updatedMeta.map(m => m.fileName).filter(Boolean);
       } catch {}
 
       AuthStorage.updateTenant(updatedTenant);
@@ -370,7 +522,27 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         const lc = c.toLowerCase();
         return lc.includes('hz') || lc.includes('vibraz') || lc.includes('accelerazion') || lc.includes('rpm') || lc.includes('timestamp_ms');
       });
-      const csvSource: TelemetryDataSource = isHighSpeed ? 'UPLOAD_CSV_TELEMETRIA' : 'UPLOAD_CSV_EVENTI';
+      const csvSource: TelemetryDataSource =
+        detectedStreamType === 'ALLARMI_EVENTI'
+          ? 'UPLOAD_CSV_EVENTI'
+          : isHighSpeed || detectedStreamType === 'PRODUZIONE_KPI'
+            ? 'UPLOAD_CSV_TELEMETRIA'
+            : 'UPLOAD_CSV_EVENTI';
+
+      const firstMachineBucket = Object.values(extractedByMachine)[0];
+      const sourceLabel = detectedUniversalTemplate
+        ? `CSV ${detectedUniversalTemplate} (${detectedStreamType || 'KPI'})`
+        : csvSource === 'UPLOAD_CSV_TELEMETRIA'
+          ? 'CSV Tipologia 2'
+          : 'CSV Tipologia 1';
+
+      syncPlantOverrideToSql(
+        updatedTenant.id,
+        sourceLabel,
+        updatedFileNames,
+        mergedInputs,
+        mergedMachineOverrides
+      ).catch(() => {});
 
       onTenantUpdated?.(updatedTenant);
       if (onApplyInputsToCatalog) {
@@ -391,7 +563,14 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                 mergedInputs.soc_medio_flotta_pct ??
                 mergedInputs.stato_carica_medio_soc ??
                 mergedInputs.batteria_soc,
-              baieRitardo: mergedInputs.ritardo_stimato_minuti ?? mergedInputs.minuti_ritardo
+              baieRitardo: mergedInputs.ritardo_stimato_minuti ?? mergedInputs.minuti_ritardo,
+              encyclopediaId: firstMachineBucket?.encyclopediaId,
+              templateCode: detectedUniversalTemplate || firstMachineBucket?.templateCode,
+              machineInstanceId: firstMachineBucket?.machineInstanceId,
+              universalMetrics:
+                Object.keys(extractedByMachine).length > 0
+                  ? { ...firstMachineBucket?.metrics, machines: extractedByMachine }
+                  : undefined
             }
           );
         } catch {}
@@ -671,6 +850,50 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* 10 Template CSV Universali (G1-G4 & E80) */}
+              <div className="p-3.5 rounded-xl bg-slate-950/90 border border-indigo-500/30 space-y-2.5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-xs text-indigo-300 flex items-center gap-1.5">
+                      <Layers className="w-4 h-4 text-indigo-400" />
+                      10 Template CSV Universali Standardizzati (G1–G4 & Elettric80)
+                    </div>
+                    <p className="text-[11px] font-sans text-slate-400 mt-0.5">
+                      Header canonico <code className="text-indigo-200">timestamp_iso;machine_instance_id;encyclopedia_id;operational_state;alarm_code</code> per ogni famiglia tecnologica.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <select
+                    value={selectedTemplateDownload}
+                    onChange={(e) => setSelectedTemplateDownload(e.target.value as UniversalCsvTemplateCode)}
+                    className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-xs font-mono focus:border-indigo-400 focus:outline-none cursor-pointer"
+                  >
+                    {UNIVERSAL_CSV_TEMPLATE_LIST.map((tpl) => (
+                      <option key={tpl.code} value={tpl.code}>
+                        {tpl.code} — {tpl.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadUniversalTemplate(selectedTemplateDownload, 'PRODUZIONE_KPI')}
+                    className="px-3 py-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/35 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-indigo-400" />
+                    <span>Scarica KPI</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadUniversalTemplate(selectedTemplateDownload, 'ALLARMI_EVENTI')}
+                    className="px-3 py-2 rounded-lg bg-amber-600/15 hover:bg-amber-600/30 border border-amber-500/40 text-amber-200 text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Scarica Allarmi</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] font-sans text-slate-300 flex items-start gap-2.5">
                 <Sparkles className="w-4 h-4 text-cyan-400 shrink-0 mt-0.5" />
                 <span>
@@ -772,6 +995,67 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                 </div>
               </div>
 
+              {/* Preset Ufficiale Costruttore predisposto per la macchina selezionata */}
+              {selectedMachineObj && activeOemPreset && (
+                <div className="p-3.5 rounded-xl bg-cyan-950/25 border border-cyan-500/40 space-y-2.5">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="text-xs font-bold text-cyan-200 flex items-center gap-1.5 flex-wrap">
+                        <FileText className="w-4 h-4 text-cyan-400" />
+                        <span>Preset Ufficiale Costruttore: {activeOemPreset.label}</span>
+                      </div>
+                      <p className="text-[11px] font-sans text-slate-300">
+                        Origine manuale: <strong className="text-cyan-100">{activeOemPreset.exportProtocol}</strong>
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0 text-[10px]">
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200">
+                        Separatore: <strong>{activeOemPreset.delimiter === ';' ? '; (punto e virgola)' : ', (virgola)'}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-slate-200">
+                        Decimali: <strong>{activeOemPreset.decimalSeparator === ',' ? ', (virgola)' : '. (punto)'}</strong>
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-indigo-950/70 border border-indigo-500/40 text-indigo-200">
+                        {activeOemPreset.fileFormat === 'VERTICAL_TAG_VALUE' ? 'Verticale Tag/Valore' : 'Tabella Orizzontale'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeOemPreset.nativeColumns.map(col => (
+                      <span
+                        key={col}
+                        className="px-2 py-0.5 rounded bg-slate-900/90 border border-slate-700/80 text-cyan-300 text-[10px] font-mono"
+                      >
+                        {col}
+                      </span>
+                    ))}
+                  </div>
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-cyan-500/20">
+                    <p className="text-[11px] font-sans text-slate-300">{activeOemPreset.operatorNote}</p>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadOemPreset(activeOemPreset, 'PRODUZIONE_KPI')}
+                        className="px-2.5 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/50 text-cyan-100 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 text-cyan-300" />
+                        <span>Scarica CSV KPI ({selectedMachineObj.id})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadOemPreset(activeOemPreset, 'ALLARMI_EVENTI')}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <Download className="w-3.5 h-3.5 text-amber-300" />
+                        <span>Allarmi</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Avviso cambio automatico se il file caricato appartiene all'altra tipologia */}
               {file && formatMismatch && (
                 <div className="p-3.5 rounded-xl bg-amber-950/40 border border-amber-500/50 text-amber-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2 font-sans">
@@ -794,6 +1078,48 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                   >
                     Adatta automaticamente
                   </button>
+                </div>
+              )}
+
+              {/* Badge Riconoscimento Template CSV Universale & Stream Type */}
+              {file && detectedUniversalTemplate && (
+                <div className="p-3 rounded-xl bg-indigo-950/40 border border-indigo-500/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="px-2 py-0.5 rounded bg-indigo-500/20 border border-indigo-400/50 text-indigo-200 font-bold">
+                      {detectedUniversalTemplate}
+                    </span>
+                    <span className="text-slate-200 font-sans">
+                      {UNIVERSAL_CSV_TEMPLATES[detectedUniversalTemplate]?.label}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        detectedStreamType === 'ALLARMI_EVENTI'
+                          ? 'bg-rose-950/70 border-rose-500/50 text-rose-300'
+                          : 'bg-emerald-950/70 border-emerald-500/50 text-emerald-300'
+                      }`}
+                    >
+                      {detectedStreamType === 'ALLARMI_EVENTI' ? 'ALLARMI / EVENTI' : 'PRODUZIONE / KPI'}
+                    </span>
+                    {Object.keys(extractedByMachine).length > 0 && (
+                      <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-300 text-[10px]">
+                        {Object.keys(extractedByMachine).length} macchinari isolati
+                      </span>
+                    )}
+                  </div>
+                  {detectedOemPresetLabel && (
+                    <div className="w-full pt-1.5 border-t border-indigo-500/25 flex items-center justify-between gap-2 text-[11px] flex-wrap">
+                      <span className="text-cyan-200 font-sans">
+                        Profilo costruttore rilevato: <strong className="font-mono">{detectedOemPresetLabel}</strong>
+                      </span>
+                      {detectedOemPresetId && (
+                        <span className="px-2 py-0.5 rounded bg-cyan-950/80 border border-cyan-500/40 text-cyan-300 text-[10px] font-mono">
+                          {detectedOemPresetId}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -925,7 +1251,7 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
               <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2">
                 <span className="font-bold text-slate-200 text-xs flex items-center gap-1.5">
                   <Layers className="w-4 h-4 text-emerald-400" />
-                  Valori pronti per aggiornare i 21 calcoli ({Object.keys(parsedInputs).length} parametri):
+                  Valori pronti per aggiornare i 27 calcoli ({Object.keys(parsedInputs).length} parametri):
                 </span>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {Object.entries(parsedInputs).map(([k, v]) => (
@@ -938,6 +1264,24 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                     </span>
                   ))}
                 </div>
+                {Object.keys(extractedByMachine).length > 0 && (
+                  <div className="pt-2 border-t border-slate-800/80 space-y-1.5">
+                    <span className="text-[11px] font-bold text-indigo-300 block">
+                      Telemetria isolata per singola macchina ({Object.keys(extractedByMachine).length}):
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {Object.values(extractedByMachine).map((mb) => (
+                        <span
+                          key={mb.machineInstanceId}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-950/60 border border-indigo-500/40 text-[11px] text-indigo-200"
+                        >
+                          <strong>{mb.machineInstanceId}</strong>
+                          {mb.encyclopediaId ? ` · ${mb.encyclopediaId}` : ''} · {mb.templateCode} ({Object.keys(mb.metrics || {}).length} metriche)
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Anteprima tabellare prime 6 righe */}

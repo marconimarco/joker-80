@@ -4,6 +4,42 @@ import {
   MIN_NORMAL_SUMMARY_MINUTES,
   type TelemetryDaemonPolicyConfig,
 } from '../types/telemetryPolicy.ts';
+import type { FactoryTenant } from '../types/quantum.ts';
+import {
+  UNIVERSAL_CSV_TEMPLATE_LIST,
+  resolveUniversalTemplateCode,
+  type UniversalCsvTemplateCode,
+} from '../data/universalCsvTemplates.ts';
+import {
+  OEM_CSV_PRESETS,
+  resolveOemCsvPresetForMachine,
+} from '../data/oemCsvPresets.ts';
+
+export interface PlantMachineManifestEntry {
+  machineInstanceId: string;
+  encyclopediaId: string | null;
+  templateCode: UniversalCsvTemplateCode;
+  nome: string;
+  reparto: string;
+  plcTag: string;
+  tipo: string;
+  associatedNodeKey: string;
+  oemPresetId: string;
+  oemPresetLabel: string;
+  exportProtocol: string;
+  expectedDelimiter: ';' | ',';
+  decimalSeparator: ',' | '.';
+  nativeColumns: string[];
+}
+
+export interface PlantMachinesManifest {
+  version: string;
+  generatedAtIso: string;
+  plantId: string;
+  plantName: string;
+  azienda: string;
+  machines: PlantMachineManifestEntry[];
+}
 
 export interface DaemonBundleParams {
   serverOrigin: string;
@@ -13,6 +49,137 @@ export interface DaemonBundleParams {
   azienda?: string;
   endpoint?: string;
   policy?: TelemetryDaemonPolicyConfig;
+  manifestJson?: string;
+}
+
+function resolveAssociatedNodeKey(tipo?: string, nome?: string, encId?: string | null): string {
+  const hay = `${tipo || ''} ${nome || ''} ${encId || ''}`.toUpperCase();
+  if (hay.includes('BEMA') || hay.includes('SILKWORM') || hay.includes('-FAS-')) return 'BEMA_FASCIATORE';
+  if (hay.includes('LGV') || hay.includes('AGV') || hay.includes('AMR') || hay.includes('-LGV-') || hay.includes('-AMR-')) return 'FLOTTA_LGV';
+  if (hay.includes('SMARTSTORE') || hay.includes('WMS') || hay.includes('-ASR-')) return 'SMARTSTORE';
+  if (hay.includes('BAIA') || hay.includes('INBOUND') || hay.includes('OUTBOUND') || hay.includes('-BAI-')) return 'BAIE_INBOUND_OUTBOUND';
+  if (hay.includes('WOODPECKER') || hay.includes('-ISP-')) return 'WOODPECKER';
+  if (hay.includes('RAPTOR') || hay.includes('-ETI-')) return 'RAPTOR';
+  if (hay.includes('ROBOT') || hay.includes('PALLET') || hay.includes('-PAL-') || hay.includes('-ROB-')) return 'ISOLA_ROBOT';
+  return 'ALTRO';
+}
+
+export function buildPlantMachinesManifest(tenant: Partial<FactoryTenant>): PlantMachinesManifest {
+  const machines: PlantMachineManifestEntry[] = [];
+  const seenIds = new Set<string>();
+  const topo = tenant?.plantTopology;
+
+  if (topo?.macchinari && Array.isArray(topo.macchinari)) {
+    for (const m of topo.macchinari) {
+      const id = String(m.id || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const encyclopediaId = m.encyclopediaId ? String(m.encyclopediaId) : null;
+      const templateCode = resolveUniversalTemplateCode(
+        m.templateCsv || encyclopediaId || undefined,
+        `${m.tipo || ''} ${m.nome || ''}`,
+        m.nodeType
+      );
+      const oemPreset = resolveOemCsvPresetForMachine({
+        encyclopediaId,
+        manufacturer: m.manufacturer,
+        nome: m.nome,
+        tipo: m.tipo,
+        templateCsv: templateCode,
+      });
+      machines.push({
+        machineInstanceId: id,
+        encyclopediaId,
+        templateCode,
+        nome: m.nome || id,
+        reparto: m.reparto || 'Produzione',
+        plcTag: m.plcTag || '',
+        tipo: m.tipo || 'ALTRO',
+        associatedNodeKey: resolveAssociatedNodeKey(m.tipo, m.nome, encyclopediaId),
+        oemPresetId: oemPreset.id,
+        oemPresetLabel: oemPreset.label,
+        exportProtocol: oemPreset.exportProtocol,
+        expectedDelimiter: oemPreset.delimiter,
+        decimalSeparator: oemPreset.decimalSeparator,
+        nativeColumns: oemPreset.nativeColumns,
+      });
+    }
+  }
+
+  if (topo?.flottaAgv && Array.isArray(topo.flottaAgv)) {
+    for (const a of topo.flottaAgv) {
+      const id = String(a.id || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const agvEncId = a.encyclopediaId || 'G3-E80-LGV-01';
+      const agvTpl = resolveUniversalTemplateCode(a.templateCsv || agvEncId, 'LGV AGV', 'FLOTTA_LGV');
+      const oemPreset = resolveOemCsvPresetForMachine({
+        encyclopediaId: agvEncId,
+        manufacturer: a.manufacturer,
+        nome: a.modello,
+        tipo: 'FLOTTA_LGV',
+        templateCsv: agvTpl,
+      });
+      machines.push({
+        machineInstanceId: id,
+        encyclopediaId: agvEncId,
+        templateCode: agvTpl,
+        nome: `Navetta ${id} (${a.modello || 'LGV E80'})`,
+        reparto: 'Intralogistica LGV',
+        plcTag: `LGV_${id}`,
+        tipo: 'FLOTTA_LGV',
+        associatedNodeKey: 'FLOTTA_LGV',
+        oemPresetId: oemPreset.id,
+        oemPresetLabel: oemPreset.label,
+        exportProtocol: oemPreset.exportProtocol,
+        expectedDelimiter: oemPreset.delimiter,
+        decimalSeparator: oemPreset.decimalSeparator,
+        nativeColumns: oemPreset.nativeColumns,
+      });
+    }
+  }
+
+  if (topo?.baie && Array.isArray(topo.baie)) {
+    for (const b of topo.baie) {
+      const id = String(b.id || '').trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      const baiaPreset = resolveOemCsvPresetForMachine({
+        nome: b.nome,
+        tipo: b.tipo || 'BAIE_INBOUND_OUTBOUND',
+        templateCsv: 'TPL_03_INTRALOGISTICA',
+      });
+      machines.push({
+        machineInstanceId: id,
+        encyclopediaId: null,
+        templateCode: 'TPL_03_INTRALOGISTICA',
+        nome: `${b.nome || id} (${b.tipo || 'BAIA'})`,
+        reparto: 'Banchine Logistica',
+        plcTag: `DOCK_${id}`,
+        tipo: 'BAIE_INBOUND_OUTBOUND',
+        associatedNodeKey: 'BAIE_INBOUND_OUTBOUND',
+        oemPresetId: baiaPreset.id,
+        oemPresetLabel: baiaPreset.label,
+        exportProtocol: baiaPreset.exportProtocol,
+        expectedDelimiter: baiaPreset.delimiter,
+        decimalSeparator: baiaPreset.decimalSeparator,
+        nativeColumns: baiaPreset.nativeColumns,
+      });
+    }
+  }
+
+  return {
+    version: '2.0',
+    generatedAtIso: new Date().toISOString(),
+    plantId: String(tenant?.id || 'barilla'),
+    plantName: String(tenant?.nome || 'Stabilimento JOKER 80'),
+    azienda: String(tenant?.azienda || 'Azienda'),
+    machines,
+  };
+}
+
+export function buildPlantMachinesManifestJson(tenant: Partial<FactoryTenant>): string {
+  return JSON.stringify(buildPlantMachinesManifest(tenant), null, 2);
 }
 
 function encodeBase64Utf8(str: string): string {
@@ -39,16 +206,58 @@ export function buildPythonDaemonSource(params: DaemonBundleParams): string {
     alertRules: policy.alertRules,
   });
 
+  const universalSpecsCompact = UNIVERSAL_CSV_TEMPLATE_LIST.map(t => ({
+    code: t.code,
+    productionColumns: t.productionColumns,
+    alarmColumns: t.alarmColumns,
+    columnAliases: t.columnAliases,
+    canonicalProjection: t.canonicalProjection,
+    signatureKeywords: t.signatureKeywords,
+    categoryCodes: t.categoryCodes,
+  }));
+
+  const oemPresetsCompact = OEM_CSV_PRESETS.map(p => ({
+    id: p.id,
+    label: p.label,
+    templateCode: p.templateCode,
+    delimiter: p.delimiter,
+    decimalSeparator: p.decimalSeparator,
+    fileFormat: p.fileFormat,
+    signatureColumns: p.signatureColumns,
+    nativeAliases: p.nativeAliases,
+  }));
+
+  const defaultManifestJson =
+    params.manifestJson ||
+    JSON.stringify(
+      {
+        version: '2.0',
+        generatedAtIso: new Date().toISOString(),
+        plantId: params.plantId || 'barilla',
+        plantName: params.plantName || 'Stabilimento JOKER 80',
+        azienda: params.azienda || 'Azienda',
+        machines: [],
+      },
+      null,
+      2
+    );
+
   const safeOrigin = params.serverOrigin || 'http://localhost:3000';
   const safeKey = params.gatewayKey || 'JOKER80-NIS2-PEDRIGNANO-GW-2026';
   const safePlantName = (params.plantName || 'Stabilimento JOKER 80').replace(/"/g, '\\"');
   const safePlantId = (params.plantId || 'barilla').replace(/"/g, '\\"');
   const safePolicyB64 = encodeBase64Utf8(policyJson);
+  const safeUniversalB64 = encodeBase64Utf8(JSON.stringify(universalSpecsCompact));
+  const safeOemPresetsB64 = encodeBase64Utf8(JSON.stringify(oemPresetsCompact));
+  const safeManifestB64 = encodeBase64Utf8(defaultManifestJson);
 
   return `#!/usr/bin/env python3
 """
 JOKER 80 - SM.I.LE80 Industrial Gateway Telemetry Daemon
-Modulo M2M per PC Fisico / IPC di Stabilimento (Controllo Fisso 5s + Invio Selettivo Allerta + Riepilogo >= 20m)
+Modulo M2M per PC Fisico / IPC di Stabilimento
+- Controllo locale fisso a 5s (non modificabile)
+- Supporto completo 10 Template CSV Universali (G1-G4 & Elettric80) + Manifest Impianto
+- Invio selettivo immediato su anomalia (con filtro anti-rumore) + Riepilogo >= 20m
 """
 import os
 import sys
@@ -60,12 +269,15 @@ import uuid
 import hmac
 import hashlib
 import base64
+import csv
+import io
+import re
 from collections import deque
 import requests
 
 print("==============================================================================")
 print("  JOKER 80 - SM.I.LE80 Industrial Gateway Telemetry Daemon (M2M)")
-print("  Controllo locale fisso: 5s | Invio selettivo anomalie | Riepilogo >= 20m")
+print("  Controllo locale fisso: 5s | 10 Template CSV Universali | Riepilogo >= 20m")
 print("==============================================================================")
 
 SERVER_URL = os.environ.get("JOKER80_URL", "${safeOrigin}").rstrip("/")
@@ -78,6 +290,10 @@ LOCAL_CHECK_INTERVAL_SEC = 5.0
 MIN_SUMMARY_MINUTES = 20
 
 DEFAULT_POLICY_B64 = os.environ.get("JOKER80_POLICY_B64", "${safePolicyB64}")
+UNIVERSAL_SPEC_B64 = "${safeUniversalB64}"
+OEM_PRESETS_B64 = "${safeOemPresetsB64}"
+EMBEDDED_MANIFEST_B64 = os.environ.get("JOKER80_MANIFEST_B64", "${safeManifestB64}")
+
 try:
     POLICY_CONFIG = json.loads(base64.b64decode(DEFAULT_POLICY_B64).decode("utf-8"))
 except Exception:
@@ -94,6 +310,16 @@ except Exception:
         }
     }
 
+try:
+    UNIVERSAL_TEMPLATES = json.loads(base64.b64decode(UNIVERSAL_SPEC_B64).decode("utf-8"))
+except Exception:
+    UNIVERSAL_TEMPLATES = []
+
+try:
+    OEM_CSV_PRESETS = json.loads(base64.b64decode(OEM_PRESETS_B64).decode("utf-8"))
+except Exception:
+    OEM_CSV_PRESETS = []
+
 SUMMARY_INTERVAL_MIN = max(
     MIN_SUMMARY_MINUTES,
     int(os.environ.get("NORMAL_SUMMARY_INTERVAL_MIN", POLICY_CONFIG.get("normalSummaryIntervalMinutes", ${summaryMinutes})))
@@ -106,6 +332,7 @@ ANTI_NOISE_READINGS = max(
 PUSH_ENDPOINT = f"{SERVER_URL}/api/telemetry/push"
 HANDSHAKE_ENDPOINT = f"{SERVER_URL}/api/telemetry/handshake"
 CONFIG_ENDPOINT = f"{SERVER_URL}/api/telemetry/config"
+MANIFEST_ENDPOINT = f"{SERVER_URL}/api/daemon/manifest?plantId={PLANT_ID}"
 
 REAL_HOST = os.environ.get("REAL_HOSTNAME") or socket.gethostname()
 REAL_OS = os.environ.get("REAL_OS") or f"{platform.system()} {platform.release()}"
@@ -134,6 +361,62 @@ NETWORK_SHARE_DIR = os.environ.get("NETWORK_SHARE_DIR") or (
     else "/Volumes/e80_export" if platform.system() == "Darwin"
     else "/mnt/server-stabilimento/e80_export"
 )
+
+MANIFEST_CACHE = {"machines": [], "by_instance": {}, "by_enc": {}, "by_name": {}}
+
+def index_manifest(manifest_obj: dict):
+    global MANIFEST_CACHE
+    machines = manifest_obj.get("machines") if isinstance(manifest_obj, dict) else []
+    if not isinstance(machines, list):
+        machines = []
+    by_inst = {}
+    by_enc = {}
+    by_name = {}
+    for m in machines:
+        if not isinstance(m, dict):
+            continue
+        inst = str(m.get("machineInstanceId") or "").strip().lower()
+        enc = str(m.get("encyclopediaId") or "").strip().lower()
+        name = str(m.get("nome") or "").strip().lower()
+        if inst:
+            by_inst[inst] = m
+        if enc and enc not in by_enc:
+            by_enc[enc] = m
+        if name:
+            by_name[name] = m
+    MANIFEST_CACHE = {
+        "machines": machines,
+        "by_instance": by_inst,
+        "by_enc": by_enc,
+        "by_name": by_name,
+    }
+
+def load_local_manifest():
+    candidates = [
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "plant_machines_manifest.json"),
+        os.path.join(SPOOL_DIR, "plant_machines_manifest.json"),
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as fm:
+                    loaded = json.load(fm)
+                    if isinstance(loaded, dict):
+                        index_manifest(loaded)
+                        return
+            except Exception:
+                pass
+    try:
+        raw_manifest = base64.b64decode(EMBEDDED_MANIFEST_B64).decode("utf-8")
+        loaded = json.loads(raw_manifest)
+        if isinstance(loaded, dict):
+            index_manifest(loaded)
+            with open(os.path.join(SPOOL_DIR, "plant_machines_manifest.json"), "w", encoding="utf-8") as f_out:
+                f_out.write(raw_manifest)
+    except Exception:
+        pass
+
+load_local_manifest()
 
 SAMPLE_FILE = os.path.join(SPOOL_DIR, "esempio_dati_macchine.json")
 if not os.path.exists(SAMPLE_FILE):
@@ -170,6 +453,7 @@ if not os.path.exists(SAMPLE_FILE):
         pass
 
 print(f"  Stabilimento:        {PLANT_NAME} ({PLANT_ID})")
+print(f"  Macchine Manifest:   {len(MANIFEST_CACHE['machines'])} nodi registrati")
 print(f"  PC Hostname:         {REAL_HOST} | MAC: {REAL_MAC}")
 print(f"  Sistema:             {REAL_OS} ({REAL_ARCH}) | {PY_VER}")
 print(f"  Spool Locale:        {SPOOL_DIR}")
@@ -206,6 +490,17 @@ def sync_remote_policy():
                 POLICY_CONFIG = cfg
                 SUMMARY_INTERVAL_MIN = max(MIN_SUMMARY_MINUTES, int(cfg.get("normalSummaryIntervalMinutes", SUMMARY_INTERVAL_MIN)))
                 ANTI_NOISE_READINGS = max(1, int(cfg.get("antiNoiseConsecutiveReadings", ANTI_NOISE_READINGS)))
+    except Exception:
+        pass
+    try:
+        mres = requests.get(MANIFEST_ENDPOINT, headers={"X-Industrial-Gateway-Key": GATEWAY_KEY}, timeout=6)
+        if mres.status_code == 200:
+            mdata = mres.json()
+            manifest_obj = mdata.get("manifest") if isinstance(mdata, dict) else None
+            if isinstance(manifest_obj, dict) and isinstance(manifest_obj.get("machines"), list):
+                index_manifest(manifest_obj)
+                with open(os.path.join(SPOOL_DIR, "plant_machines_manifest.json"), "w", encoding="utf-8") as fm:
+                    json.dump(manifest_obj, fm, indent=2, ensure_ascii=False)
     except Exception:
         pass
 
@@ -254,10 +549,246 @@ LAST_ALERT_SENT_AT = {}    # param_key -> epoch_sec
 ACCUMULATOR = {}           # param_key -> {"sum": float, "min": float, "max": float, "count": int}
 LAST_SUMMARY_SENT_AT = time.time()
 
-VIBRATION_KEYS = {"vibrazioneCuscinettiG", "vibrazione_cuscinetti_g", "accelerazione_g", "vibrazione_g"}
-TEMPERATURE_KEYS = {"temperaturaInverterC", "temperatura_inverter_c", "temperaturaBatterieC", "temperatura_batterie_c", "tempTestinaTermicaC", "temp_testina_termica_c"}
-POWER_KEYS = {"potenzaKw", "potenza_erogata_totale_kw", "correnteInverterA", "corrente_inverter_a"}
+VIBRATION_KEYS = {
+    "vibrazioneCuscinettiG", "vibrazione_cuscinetti_g", "accelerazione_g",
+    "vibrazione_g", "vibrazione_polso_g", "vibrazione_mandrino_g",
+    "vibrazioni_g", "vibrazioni_rms_g"
+}
+TEMPERATURE_KEYS = {
+    "temperaturaInverterC", "temperatura_inverter_c", "temperaturaBatterieC",
+    "temperatura_batterie_c", "tempTestinaTermicaC", "temp_testina_termica_c",
+    "temp_giunti_c", "temperatura_motore_c", "temperatura_processo_c",
+    "temperatura_fluido_c", "temperatura_media_c", "temp_stazione_c"
+}
+POWER_KEYS = {
+    "potenzaKw", "potenza_erogata_totale_kw", "correnteInverterA",
+    "corrente_inverter_a", "corrente_assi_a", "assorbimento_kw",
+    "assorbimento_assi_kw", "potenza_motore_kw", "assorbimento_linee_kw"
+}
 PLC_ALERT_WORDS = ("ALLARME", "BLOCCO", "FERMO", "EMERGENZA", "FAULT", "ERRORE", "STOP", "CRITICAL")
+UNIVERSAL_HEADER_KEYS = {
+    "timestamp", "timestamp_iso", "timestamp_ms", "timestring", "dateandtime", "datetime",
+    "time_ms", "millitm", "validity", "marker", "data", "ora",
+    "machine_instance_id", "encyclopedia_id", "operational_state",
+    "alarm_code", "template_code", "macchina_o_nodo", "stato_operativo", "evento_o_allarme",
+    "serialnumber", "cameraid", "robotid", "controllername", "machineid", "tag_strumento", "msgnr"
+}
+
+def _parse_float_safe(val, decimal_sep="."):
+    if val is None or isinstance(val, bool):
+        return None
+    s = str(val).strip()
+    if not s or s.upper() in ("OK", "NONE", "N/D", "NA", "-"):
+        return None
+    if decimal_sep == "," or ("," in s and "." not in s and re.match(r"^-?\\d+,\\d+$", s)):
+        s = s.replace(",", ".")
+    else:
+        s = s.replace(",", ".")
+    try:
+        return float(s)
+    except Exception:
+        m = re.match(r"^(-?\\d+(?:\\.\\d+)?)", s)
+        if m:
+            try:
+                return float(m.group(1))
+            except Exception:
+                return None
+        return None
+
+def _detect_oem_preset(header_cols: list, manifest_entry: dict = None):
+    norm_cols = {c.strip().lower().replace("-", "_").replace(" ", "_") for c in header_cols}
+    if "msgnr" in norm_cols and "text1" in norm_cols:
+        for p in OEM_CSV_PRESETS:
+            if p.get("id") == "OEM_SIEMENS_WINCC":
+                return p
+    best_preset = None
+    best_score = 0
+    for p in OEM_CSV_PRESETS:
+        score = sum(1 for sig in (p.get("signatureColumns") or []) if sig.lower() in norm_cols)
+        if score >= 2 and score > best_score:
+            best_score = score
+            best_preset = p
+    if best_preset:
+        return best_preset
+    if manifest_entry and manifest_entry.get("oemPresetId"):
+        pid = manifest_entry["oemPresetId"]
+        for p in OEM_CSV_PRESETS:
+            if p.get("id") == pid:
+                return p
+    return None
+
+def _resolve_template_for_csv(header_cols: list, rows: list, manifest_entry: dict = None, fname: str = "", oem_preset: dict = None):
+    norm_cols = [c.strip().lower().replace("-", "_").replace(" ", "_") for c in header_cols]
+    for r in rows[:3]:
+        tval = (r.get("template_code") or r.get("TEMPLATE_CODE") or "").strip().upper()
+        if tval.startswith("TPL_"):
+            return tval
+        enc_val = (r.get("encyclopedia_id") or r.get("ENCYCLOPEDIA_ID") or "").strip().upper()
+        if enc_val and "-" in enc_val:
+            parts = enc_val.split("-")
+            cat = parts[2] if len(parts) >= 3 else ""
+            for tpl in UNIVERSAL_TEMPLATES:
+                if cat in (tpl.get("categoryCodes") or []):
+                    return tpl["code"]
+    if oem_preset and oem_preset.get("templateCode"):
+        return oem_preset["templateCode"]
+    if manifest_entry and manifest_entry.get("templateCode"):
+        return manifest_entry["templateCode"]
+
+    haystack = " ".join(norm_cols) + " " + fname.lower()
+    best_code = "TPL_10_CONTROLLO_SW"
+    best_score = 0
+    for tpl in UNIVERSAL_TEMPLATES:
+        score = 0
+        for c in (tpl.get("productionColumns") or []):
+            if c in norm_cols:
+                score += 5
+        for c in (tpl.get("alarmColumns") or []):
+            if c in norm_cols:
+                score += 3
+        for std_col, aliases in (tpl.get("columnAliases") or {}).items():
+            if std_col in norm_cols:
+                score += 4
+            for al in aliases:
+                if al in norm_cols:
+                    score += 3
+        for kw in (tpl.get("signatureKeywords") or []):
+            if kw in haystack:
+                score += 2
+        if score > best_score:
+            best_score = score
+            best_code = tpl["code"]
+    return best_code
+
+def parse_csv_telemetry_file(csv_text: str, fname: str):
+    lines = [ln for ln in csv_text.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return None
+    header_probe = lines[0]
+    sep = ";" if ";" in header_probe else ","
+    probe_headers = [h.strip().strip('"') for h in header_probe.split(sep)]
+    header_oem_preset = _detect_oem_preset(probe_headers)
+    if header_oem_preset and header_oem_preset.get("delimiter") in (";", ","):
+        candidate_sep = header_oem_preset["delimiter"]
+        if candidate_sep in header_probe:
+            sep = candidate_sep
+
+    reader = csv.DictReader(io.StringIO("\\n".join(lines)), delimiter=sep)
+    headers = [h.strip() for h in (reader.fieldnames or []) if h]
+    header_lower_map = {h.lower().strip().replace("-", "_").replace(" ", "_"): h for h in headers}
+    rows = []
+    for row in reader:
+        cleaned = {str(k).strip(): str(v).strip() for k, v in row.items() if k is not None}
+        if cleaned:
+            rows.append(cleaned)
+    if not rows:
+        return None
+
+    # Rilevamento formato verticale nativo (Siemens WinCC VarName/VarValue, Rockwell FTView TagIndex/Val)
+    param_col = next((header_lower_map[k] for k in ("varname", "tagindex", "parametro", "tag", "chiave", "variabile") if k in header_lower_map), None)
+    val_col = next((header_lower_map[k] for k in ("varvalue", "val", "valore", "value", "lettura", "misura") if k in header_lower_map), None)
+    is_vertical = bool(param_col and val_col)
+
+    extracted_by_machine = {}
+    flat_sensors = {}
+    primary_meta = {}
+
+    for row in rows:
+        def _pick(*keys):
+            for k in keys:
+                h = header_lower_map.get(k)
+                if h and row.get(h):
+                    return row.get(h).strip()
+            return ""
+
+        inst_id = _pick("machine_instance_id", "serialnumber", "robotid", "controllername", "machineid", "cameraid", "tag_strumento", "macchina_o_nodo", "macchina")
+        enc_id = _pick("encyclopedia_id")
+        op_state = _pick("operational_state", "stato_operativo", "packmlstate", "opstate", "robot_mode") or "IN_MARCIA"
+        alarm_code = _pick("alarm_code", "evento_o_allarme", "alarmcode", "msgnr", "errortype", "eventcode") or "OK"
+
+        m_entry = None
+        if inst_id and inst_id.lower() in MANIFEST_CACHE["by_instance"]:
+            m_entry = MANIFEST_CACHE["by_instance"][inst_id.lower()]
+        elif enc_id and enc_id.lower() in MANIFEST_CACHE["by_enc"]:
+            m_entry = MANIFEST_CACHE["by_enc"][enc_id.lower()]
+        elif inst_id and inst_id.lower() in MANIFEST_CACHE["by_name"]:
+            m_entry = MANIFEST_CACHE["by_name"][inst_id.lower()]
+
+        oem_preset = header_oem_preset or _detect_oem_preset(headers, m_entry)
+        dec_sep = (oem_preset or {}).get("decimalSeparator") or "."
+        oem_aliases = (oem_preset or {}).get("nativeAliases") or {}
+
+        tpl_code = _resolve_template_for_csv(headers, [row], m_entry, fname, oem_preset)
+        tpl_spec = next((t for t in UNIVERSAL_TEMPLATES if t["code"] == tpl_code), None)
+        proj = (tpl_spec or {}).get("canonicalProjection") or {}
+
+        bucket_key = inst_id or (m_entry["machineInstanceId"] if m_entry else None) or enc_id or "PLANT_GLOBAL"
+        resolved_enc = enc_id or (m_entry.get("encyclopediaId") if m_entry else None)
+
+        bucket = extracted_by_machine.setdefault(bucket_key, {
+            "machineInstanceId": bucket_key,
+            "encyclopediaId": resolved_enc,
+            "templateCode": tpl_code,
+            "oemPresetId": oem_preset.get("id") if oem_preset else None,
+            "operationalState": op_state,
+            "alarmCode": alarm_code,
+            "metrics": {},
+        })
+        bucket["operationalState"] = op_state
+        bucket["alarmCode"] = alarm_code
+        if resolved_enc:
+            bucket["encyclopediaId"] = resolved_enc
+        if oem_preset and not bucket.get("oemPresetId"):
+            bucket["oemPresetId"] = oem_preset.get("id")
+
+        if is_vertical:
+            p_key = (row.get(param_col) or "").strip()
+            v_raw = (row.get(val_col) or "").strip()
+            if p_key and v_raw != "":
+                p_lc = p_key.lower().replace("-", "_").replace(" ", "_")
+                mapped = oem_aliases.get(p_lc) or proj.get(p_lc)
+                num_val = _parse_float_safe(v_raw, dec_sep)
+                val_to_store = num_val if num_val is not None else v_raw
+                bucket["metrics"][p_lc] = val_to_store
+                if num_val is not None:
+                    flat_sensors[p_lc] = num_val
+                    if mapped and mapped not in ("parametro", "valore", "timestamp_iso"):
+                        flat_sensors[mapped] = num_val
+                        bucket["metrics"][mapped] = num_val
+        else:
+            for col_name, raw_val in row.items():
+                lc = col_name.lower().strip().replace("-", "_").replace(" ", "_")
+                if lc in UNIVERSAL_HEADER_KEYS or raw_val == "":
+                    continue
+                mapped = oem_aliases.get(lc) or proj.get(lc)
+                if mapped in ("parametro", "valore", "timestamp_iso", "machine_instance_id", "operational_state", "alarm_code", "alarm_description"):
+                    mapped = None
+                num_val = _parse_float_safe(raw_val, dec_sep)
+                val_to_store = num_val if num_val is not None else raw_val
+                bucket["metrics"][lc] = val_to_store
+                if num_val is not None:
+                    flat_sensors[lc] = num_val
+                    if mapped:
+                        flat_sensors[mapped] = num_val
+                        bucket["metrics"][mapped] = num_val
+
+        if not primary_meta:
+            primary_meta = {
+                "macchinario_id": bucket_key,
+                "nome_macchinario": (m_entry.get("nome") if m_entry else None) or bucket_key,
+                "tipo_macchina": (m_entry.get("tipo") if m_entry else None) or tpl_code,
+                "encyclopedia_id": resolved_enc,
+                "template_code": tpl_code,
+                "oem_preset_id": oem_preset.get("id") if oem_preset else None,
+                "stato": op_state or "IN_MARCIA",
+                "plc_error_code": 0 if alarm_code.upper() in ("", "OK", "NONE", "0") else alarm_code,
+            }
+
+    return {
+        "primary_meta": primary_meta,
+        "extracted_by_machine": extracted_by_machine,
+        "flat_sensors": flat_sensors,
+    }
 
 def read_local_machine_snapshot(ciclo_num: int):
     fonte_dati = "Diagnostica Hardware"
@@ -299,19 +830,23 @@ def read_local_machine_snapshot(ciclo_num: int):
         except Exception:
             pass
 
+    parsed_csv_bundle = None
     if csv_found:
         csv_found.sort(key=lambda x: x[0])
         for mtime, fname, fpath, dir_path in csv_found[-4:]:
             file_signatures.append(f"{fname}:{int(mtime)}")
-            if LAST_CSV_MTIMES.get(fpath) != mtime:
-                try:
-                    with open(fpath, "r", encoding="utf-8", errors="replace") as f_csv:
-                        csv_text = f_csv.read(524288)
-                        if csv_text.strip():
+            try:
+                with open(fpath, "r", encoding="utf-8", errors="replace") as f_csv:
+                    csv_text = f_csv.read(524288)
+                    if csv_text.strip():
+                        parsed_csv = parse_csv_telemetry_file(csv_text, fname)
+                        if parsed_csv:
+                            parsed_csv_bundle = parsed_csv
+                        if LAST_CSV_MTIMES.get(fpath) != mtime:
                             csv_files_payload.append({"filename": fname, "mtime": mtime, "content": csv_text})
                             LAST_CSV_MTIMES[fpath] = mtime
-                except Exception:
-                    pass
+            except Exception:
+                pass
         if not custom_data:
             newest = csv_found[-1]
             fonte_dati = f"CSV {newest[1]} [{newest[3]}]"
@@ -320,8 +855,12 @@ def read_local_machine_snapshot(ciclo_num: int):
     macchinario_id = "bema-silkworm-01"
     nome_macchinario = f"Fasciatore BEMA Silkworm ({PLANT_NAME})"
     tipo_macchina = "BEMA_FASCIATORE"
+    encyclopedia_id = None
+    template_code = None
     stato_macchina = "IN_MARCIA"
     plc_error_code = 0
+    extracted_by_machine = {}
+    universal_metrics = {}
 
     sensors = {}
     if use_sim_defaults:
@@ -337,12 +876,29 @@ def read_local_machine_snapshot(ciclo_num: int):
             "batteriaSoC": 90.0
         }
 
+    if parsed_csv_bundle:
+        pm = parsed_csv_bundle.get("primary_meta") or {}
+        macchinario_id = pm.get("macchinario_id") or macchinario_id
+        nome_macchinario = pm.get("nome_macchinario") or nome_macchinario
+        tipo_macchina = pm.get("tipo_macchina") or tipo_macchina
+        encyclopedia_id = pm.get("encyclopedia_id")
+        template_code = pm.get("template_code")
+        stato_macchina = pm.get("stato") or stato_macchina
+        plc_error_code = pm.get("plc_error_code", 0)
+        extracted_by_machine = parsed_csv_bundle.get("extracted_by_machine") or {}
+        sensors.update(parsed_csv_bundle.get("flat_sensors") or {})
+        if extracted_by_machine:
+            first_bucket = next(iter(extracted_by_machine.values()))
+            universal_metrics = {**(first_bucket.get("metrics") or {}), "machines": extracted_by_machine}
+
     if custom_data:
         macchinario_id = custom_data.get("macchinarioId", macchinario_id)
         nome_macchinario = custom_data.get("nomeMacchinario", nome_macchinario)
         tipo_macchina = custom_data.get("tipoMacchina", tipo_macchina)
+        encyclopedia_id = custom_data.get("encyclopediaId", encyclopedia_id)
+        template_code = custom_data.get("templateCode", template_code)
         stato_macchina = str(custom_data.get("stato", stato_macchina))
-        plc_error_code = custom_data.get("plcErrorCode", 0)
+        plc_error_code = custom_data.get("plcErrorCode", plc_error_code)
         if isinstance(custom_data.get("parametri"), dict):
             for k, v in custom_data["parametri"].items():
                 try:
@@ -363,17 +919,93 @@ def read_local_machine_snapshot(ciclo_num: int):
         "macchinario_id": macchinario_id,
         "nome_macchinario": nome_macchinario,
         "tipo_macchina": tipo_macchina,
+        "encyclopedia_id": encyclopedia_id,
+        "template_code": template_code,
+        "machine_instance_id": macchinario_id,
         "stato": stato_macchina,
         "plc_error_code": plc_error_code,
-        "sensors": sensors
+        "sensors": sensors,
+        "extracted_by_machine": extracted_by_machine,
+        "universal_metrics": universal_metrics,
     }
+
+def _evaluate_numeric_sensor(key: str, val: float, tracking_key: str, rules: dict, custom_map: dict, alerted_params: dict, now_sec: float):
+    acc = ACCUMULATOR.setdefault(tracking_key, {"sum": 0.0, "min": val, "max": val, "count": 0})
+    acc["sum"] += val
+    acc["min"] = min(acc["min"], val)
+    acc["max"] = max(acc["max"], val)
+    acc["count"] += 1
+
+    win = ROLLING_WINDOWS.setdefault(tracking_key, deque(maxlen=12))
+    baseline = (sum(win) / len(win)) if len(win) >= 2 else None
+    delta_pct = ((abs(val - baseline) / abs(baseline)) * 100.0) if (baseline is not None and abs(baseline) > 1e-6) else 0.0
+
+    triggered_rule = None
+    reason = None
+
+    if key in VIBRATION_KEYS and rules.get("vibrations", {}).get("enabled", True):
+        r = rules["vibrations"]
+        max_abs = float(r.get("maxAbsoluteG", 0.50))
+        max_delta = float(r.get("deltaPct", 20))
+        if val > max_abs or (baseline is not None and delta_pct > max_delta):
+            triggered_rule = "VIBRAZIONI_MECCANICHE"
+            reason = f"Valore {val}g (Media recente: {round(baseline, 3) if baseline else val}g | Variazione: {round(delta_pct, 1)}%)"
+
+    elif key in TEMPERATURE_KEYS and rules.get("temperatures", {}).get("enabled", True):
+        r = rules["temperatures"]
+        max_abs = float(r.get("maxAbsoluteC", 65.0))
+        max_delta = float(r.get("deltaPct", 15))
+        if val > max_abs or (baseline is not None and delta_pct > max_delta):
+            triggered_rule = "TEMPERATURE_MOTORI"
+            reason = f"Valore {val}°C (Media recente: {round(baseline, 1) if baseline else val}°C | Variazione: {round(delta_pct, 1)}%)"
+
+    elif key in POWER_KEYS and rules.get("powerCurrent", {}).get("enabled", True):
+        r = rules["powerCurrent"]
+        max_abs = float(r.get("maxAbsoluteA", 48.0) if "corrente" in key.lower() else r.get("maxAbsoluteKw", 120.0))
+        max_delta = float(r.get("deltaPct", 25))
+        if val > max_abs or (baseline is not None and delta_pct > max_delta):
+            triggered_rule = "ASSORBIMENTI_ELETTRICI"
+            reason = f"Valore {val} (Media recente: {round(baseline, 2) if baseline else val} | Variazione: {round(delta_pct, 1)}%)"
+
+    elif key in custom_map:
+        r = custom_map[key]
+        max_delta = float(r.get("deltaPct", 20))
+        max_abs = r.get("maxAbsolute")
+        abs_breach = False
+        if max_abs is not None:
+            if "soc" in key.lower():
+                abs_breach = val < float(max_abs)
+            else:
+                abs_breach = val > float(max_abs)
+        if abs_breach or (baseline is not None and delta_pct > max_delta):
+            triggered_rule = f"CUSTOM_{key.upper()}"
+            reason = f"Valore {val} (Media recente: {round(baseline, 2) if baseline else val} | Variazione: {round(delta_pct, 1)}%)"
+
+    if triggered_rule:
+        hits = CONSECUTIVE_BREACHES.get(tracking_key, 0) + 1
+        CONSECUTIVE_BREACHES[tracking_key] = hits
+        if hits >= ANTI_NOISE_READINGS:
+            last_sent = LAST_ALERT_SENT_AT.get(tracking_key, 0)
+            if hits == ANTI_NOISE_READINGS or (now_sec - last_sent >= 30):
+                alerted_params[tracking_key] = {
+                    "categoria": triggered_rule,
+                    "parametro": key,
+                    "valoreAttuale": val,
+                    "mediaRecente": round(baseline, 3) if baseline is not None else val,
+                    "variazionePct": round(delta_pct, 2),
+                    "lettureConsecutive": hits,
+                    "motivo": reason
+                }
+                LAST_ALERT_SENT_AT[tracking_key] = now_sec
+    else:
+        CONSECUTIVE_BREACHES[tracking_key] = 0
+        win.append(val)
 
 def evaluate_rules_and_update(snapshot: dict):
     rules = POLICY_CONFIG.get("alertRules", {})
     sensors = snapshot["sensors"]
     now_sec = time.time()
 
-    # Build lookup map for configured custom params
     custom_map = {}
     for item in (rules.get("customParams") or []):
         if isinstance(item, dict) and item.get("key") and item.get("enabled"):
@@ -407,82 +1039,41 @@ def evaluate_rules_and_update(snapshot: dict):
         else:
             CONSECUTIVE_BREACHES["__plc_state__"] = 0
 
-    # 2. Check numeric sensors against enabled category rules + custom rules + anti-noise
+    # 2. Check flat/primary numeric sensors
     for key, val in sensors.items():
-        if not isinstance(val, (int, float)):
+        if isinstance(val, (int, float)):
+            _evaluate_numeric_sensor(key, float(val), key, rules, custom_map, alerted_params, now_sec)
+
+    # 3. Check isolated per-machine CSV telemetry (G1-G4 & E80)
+    for m_id, m_bucket in (snapshot.get("extracted_by_machine") or {}).items():
+        if not isinstance(m_bucket, dict):
             continue
+        if plc_rule.get("enabled", True):
+            m_state = str(m_bucket.get("operationalState") or "").upper()
+            m_alarm = str(m_bucket.get("alarmCode") or "").strip()
+            if any(w in m_state for w in PLC_ALERT_WORDS) or (m_alarm and m_alarm.upper() not in ("0", "NONE", "OK")):
+                b_key = f"{m_id}::plcStato"
+                CONSECUTIVE_BREACHES[b_key] = CONSECUTIVE_BREACHES.get(b_key, 0) + 1
+                req = 1 if plc_rule.get("immediateBypassAntiNoise", True) else ANTI_NOISE_READINGS
+                if CONSECUTIVE_BREACHES[b_key] >= req:
+                    last_sent = LAST_ALERT_SENT_AT.get(b_key, 0)
+                    if CONSECUTIVE_BREACHES[b_key] == req or (now_sec - last_sent >= 30):
+                        alerted_params[b_key] = {
+                            "machineInstanceId": m_id,
+                            "encyclopediaId": m_bucket.get("encyclopediaId"),
+                            "templateCode": m_bucket.get("templateCode"),
+                            "stato": m_state,
+                            "plcErrorCode": m_alarm,
+                            "motivo": f"Anomalia macchina {m_id}: {m_state} / {m_alarm}",
+                            "letureConsecutive": CONSECUTIVE_BREACHES[b_key],
+                        }
+                        LAST_ALERT_SENT_AT[b_key] = now_sec
+            else:
+                CONSECUTIVE_BREACHES[f"{m_id}::plcStato"] = 0
 
-        # Accumulate stats for normal >= 20m summary
-        acc = ACCUMULATOR.setdefault(key, {"sum": 0.0, "min": val, "max": val, "count": 0})
-        acc["sum"] += val
-        acc["min"] = min(acc["min"], val)
-        acc["max"] = max(acc["max"], val)
-        acc["count"] += 1
-
-        win = ROLLING_WINDOWS.setdefault(key, deque(maxlen=12))
-        baseline = (sum(win) / len(win)) if len(win) >= 2 else None
-        delta_pct = ((abs(val - baseline) / abs(baseline)) * 100.0) if (baseline is not None and abs(baseline) > 1e-6) else 0.0
-
-        triggered_rule = None
-        reason = None
-
-        if key in VIBRATION_KEYS and rules.get("vibrations", {}).get("enabled", True):
-            r = rules["vibrations"]
-            max_abs = float(r.get("maxAbsoluteG", 0.50))
-            max_delta = float(r.get("deltaPct", 20))
-            if val > max_abs or (baseline is not None and delta_pct > max_delta):
-                triggered_rule = "VIBRAZIONI_MECCANICHE"
-                reason = f"Valore {val}g (Media recente: {round(baseline, 3) if baseline else val}g | Variazione: {round(delta_pct, 1)}%)"
-
-        elif key in TEMPERATURE_KEYS and rules.get("temperatures", {}).get("enabled", True):
-            r = rules["temperatures"]
-            max_abs = float(r.get("maxAbsoluteC", 65.0))
-            max_delta = float(r.get("deltaPct", 15))
-            if val > max_abs or (baseline is not None and delta_pct > max_delta):
-                triggered_rule = "TEMPERATURE_MOTORI"
-                reason = f"Valore {val}°C (Media recente: {round(baseline, 1) if baseline else val}°C | Variazione: {round(delta_pct, 1)}%)"
-
-        elif key in POWER_KEYS and rules.get("powerCurrent", {}).get("enabled", True):
-            r = rules["powerCurrent"]
-            max_abs = float(r.get("maxAbsoluteA", 48.0) if "corrente" in key.lower() else r.get("maxAbsoluteKw", 120.0))
-            max_delta = float(r.get("deltaPct", 25))
-            if val > max_abs or (baseline is not None and delta_pct > max_delta):
-                triggered_rule = "ASSORBIMENTI_ELETTRICI"
-                reason = f"Valore {val} (Media recente: {round(baseline, 2) if baseline else val} | Variazione: {round(delta_pct, 1)}%)"
-
-        elif key in custom_map:
-            r = custom_map[key]
-            max_delta = float(r.get("deltaPct", 20))
-            max_abs = r.get("maxAbsolute")
-            abs_breach = False
-            if max_abs is not None:
-                if "soc" in key.lower():
-                    abs_breach = val < float(max_abs)
-                else:
-                    abs_breach = val > float(max_abs)
-            if abs_breach or (baseline is not None and delta_pct > max_delta):
-                triggered_rule = f"CUSTOM_{key.upper()}"
-                reason = f"Valore {val} (Media recente: {round(baseline, 2) if baseline else val} | Variazione: {round(delta_pct, 1)}%)"
-
-        if triggered_rule:
-            hits = CONSECUTIVE_BREACHES.get(key, 0) + 1
-            CONSECUTIVE_BREACHES[key] = hits
-            if hits >= ANTI_NOISE_READINGS:
-                last_sent = LAST_ALERT_SENT_AT.get(key, 0)
-                if hits == ANTI_NOISE_READINGS or (now_sec - last_sent >= 30):
-                    alerted_params[key] = {
-                        "categoria": triggered_rule,
-                        "valoreAttuale": val,
-                        "mediaRecente": round(baseline, 3) if baseline is not None else val,
-                        "variazionePct": round(delta_pct, 2),
-                        "lettureConsecutive": hits,
-                        "motivo": reason
-                    }
-                    LAST_ALERT_SENT_AT[key] = now_sec
-        else:
-            CONSECUTIVE_BREACHES[key] = 0
-            # Append normal reading to rolling baseline so anomalies don't pollute baseline
-            win.append(val)
+        for m_k, m_v in (m_bucket.get("metrics") or {}).items():
+            if isinstance(m_v, (int, float)):
+                _evaluate_numeric_sensor(m_k, float(m_v), f"{m_id}::{m_k}", rules, custom_map, alerted_params, now_sec)
 
     return alerted_params
 
@@ -502,6 +1093,9 @@ def post_signed_packet(packet_type: str, snapshot: dict, selective_params: dict,
         "fileSignature": "|".join(snapshot["file_signatures"]) if snapshot["file_signatures"] else None,
         "csvFiles": snapshot["csv_files_payload"] if snapshot["csv_files_payload"] else None,
         "macchinarioId": snapshot["macchinario_id"],
+        "machineInstanceId": snapshot.get("machine_instance_id") or snapshot["macchinario_id"],
+        "encyclopediaId": snapshot.get("encyclopedia_id"),
+        "templateCode": snapshot.get("template_code"),
         "nomeMacchinario": snapshot["nome_macchinario"],
         "tipoMacchina": snapshot["tipo_macchina"],
         "stato": "ALLARME" if packet_type == "ALERT_5S" else snapshot["stato"],
@@ -526,6 +1120,10 @@ def post_signed_packet(packet_type: str, snapshot: dict, selective_params: dict,
             "macAddress": REAL_MAC
         }
     }
+    if snapshot.get("universal_metrics"):
+        payload["universalMetrics"] = snapshot["universal_metrics"]
+    if snapshot.get("extracted_by_machine"):
+        payload["extractedByMachine"] = snapshot["extracted_by_machine"]
     if alerted_params:
         payload["alertedParams"] = alerted_params
     if summary_stats:
@@ -572,11 +1170,12 @@ def main_loop():
             if alerted:
                 selective_fields = {}
                 for k, info in alerted.items():
-                    if k == "plcStatoOperativo":
+                    if k == "plcStatoOperativo" or k.endswith("::plcStato"):
                         selective_fields["plcErrorCode"] = info.get("plcErrorCode")
                         selective_fields["allarmeAttivo"] = info.get("motivo")
                     else:
-                        selective_fields[k] = info.get("valoreAttuale")
+                        param_name = info.get("parametro") or k
+                        selective_fields[param_name] = info.get("valoreAttuale")
                 print(f"[{t_str}] [ALLERTA SELETTIVA 5s] Anomalia confermata su: {list(alerted.keys())} -> invio immediato selettivo.")
                 post_signed_packet("ALERT_5S", snapshot, selective_fields, alerted_params=alerted)
 
@@ -588,6 +1187,8 @@ def main_loop():
                 peaks = {}
                 sample_count = 0
                 for k, stats in ACCUMULATOR.items():
+                    if "::" in k:
+                        continue
                     cnt = max(1, stats["count"])
                     sample_count = max(sample_count, cnt)
                     averages[k] = round(stats["sum"] / cnt, 3)

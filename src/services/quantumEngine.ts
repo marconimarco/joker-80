@@ -1,5 +1,5 @@
 /**
- * Quantum Engine simulating CUDA-Q circuits for all 21 factory automation routines.
+ * Quantum Engine simulating CUDA-Q circuits for all 27 factory automation routines.
  * Faithful to the CUDA-Q kernel topologies and industrial decision logics.
  * Provides dynamically calculated, deterministic mathematical & quantum metrics reflecting user inputs.
  */
@@ -85,6 +85,217 @@ async function pseudoSha256(input: string): Promise<string> {
     hash |= 0;
   }
   return Math.abs(hash).toString(16).padStart(64, "e80a7f9b2c8d");
+}
+
+type BatteryChem = 'LiFePO4' | 'NMC' | 'PIOMBO' | 'SUPERCAP';
+
+const BATTERY_CHEM_LIMITS: Record<
+  BatteryChem,
+  { socCrit: number; socWarn: number; tempWarn: number; tempCrit: number }
+> = {
+  LiFePO4: { socCrit: 15, socWarn: 40, tempWarn: 50, tempCrit: 60 },
+  NMC: { socCrit: 20, socWarn: 50, tempWarn: 45, tempCrit: 55 },
+  SUPERCAP: { socCrit: 8, socWarn: 20, tempWarn: 60, tempCrit: 70 },
+  PIOMBO: { socCrit: 25, socWarn: 50, tempWarn: 40, tempCrit: 48 },
+};
+
+function normalizeBatteryChem(raw?: unknown): BatteryChem | undefined {
+  const s = String(raw || '').trim().toUpperCase();
+  if (!s) return undefined;
+  if (s.includes('LIFEPO') || s.includes('LFP')) return 'LiFePO4';
+  if (s.includes('SUPERCAP') || s.includes('SCAP') || s.includes('CONDENS')) return 'SUPERCAP';
+  if (s.includes('PIOMBO') || s.includes('LEAD') || s.includes('AGM')) return 'PIOMBO';
+  if (s.includes('NMC') || s.includes('LITIO') || s.includes('LI-ION') || s.includes('LIION')) return 'NMC';
+  return undefined;
+}
+
+function inferRobotNominalTorqueNm(payload: Record<string, any>): {
+  nominalNm: number;
+  robotClass: string;
+} {
+  const explicit = payload.coppia_nominale_nm ?? payload.coppia_nominale_modello ?? payload.torque_nominale_nm;
+  if (explicit !== undefined && explicit !== null && explicit !== '' && Number.isFinite(Number(explicit)) && Number(explicit) > 0) {
+    const nm = Number(explicit);
+    return {
+      nominalNm: nm,
+      robotClass: String(payload.classe_robot || (nm <= 100 ? 'COBOT_SCARA' : nm >= 700 ? 'HEAVY_DUTY' : 'STANDARD_6_ASSI')),
+    };
+  }
+  const bag = `${payload.classe_robot || ''} ${payload.modello_robot || ''} ${payload.encyclopedia_id || ''} ${payload.nome_macchina || ''}`.toUpperCase();
+  if (bag.includes('UR10E') || bag.includes('UR10')) {
+    return { nominalNm: 56.0, robotClass: 'COBOT (UR10e)' };
+  }
+  if (bag.includes('UR5') || bag.includes('UR3') || bag.includes('COBOT') || bag.includes('-COB-')) {
+    return { nominalNm: 45.0, robotClass: 'COBOT' };
+  }
+  if (bag.includes('EPSON') || bag.includes('SCARA') || bag.includes('-SCR-')) {
+    return { nominalNm: 30.0, robotClass: 'SCARA' };
+  }
+  if (bag.includes('DELTA') || bag.includes('-DEL-')) {
+    return { nominalNm: 40.0, robotClass: 'DELTA' };
+  }
+  if (
+    bag.includes('M-410') ||
+    bag.includes('M410') ||
+    bag.includes('QUANTEC') ||
+    bag.includes('TITAN') ||
+    bag.includes('HEAVY') ||
+    bag.includes('KR210') ||
+    bag.includes('KR500')
+  ) {
+    return { nominalNm: 1100.0, robotClass: 'HEAVY_DUTY' };
+  }
+  // Default backward-compatible E80 palletizing threshold (400 Nm)
+  return { nominalNm: INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM, robotClass: 'STANDARD_E80' };
+}
+
+function inferMachineNominalRpm(payload: Record<string, any>): {
+  nominalRpm: number;
+  machineClass: string;
+  isHighSpeed: boolean;
+} {
+  const explicit = payload.rpm_nominale ?? payload.rpm_nominale_rif ?? payload.velocita_nominale_rpm;
+  const bag = `${payload.template_code || ''} ${payload.classe_macchina || ''} ${payload.tipo_macchina || ''} ${payload.encyclopedia_id || ''} ${payload.nome_macchina || ''}`.toUpperCase();
+  const isOemHighSpeedHint =
+    bag.includes('TPL_06') ||
+    bag.includes('CNC') ||
+    bag.includes('LASER') ||
+    bag.includes('MANDRINO') ||
+    bag.includes('SPINDLE') ||
+    bag.includes('TRUMPF') ||
+    bag.includes('MAZAK') ||
+    bag.includes('DMG');
+
+  if (explicit !== undefined && explicit !== null && explicit !== '' && Number.isFinite(Number(explicit)) && Number(explicit) > 0) {
+    const rpm = Number(explicit);
+    const highSpeed = rpm > 120 || isOemHighSpeedHint;
+    return {
+      nominalRpm: rpm,
+      machineClass: highSpeed ? 'TPL_06_MANDRINO_OEM' : 'TPL_04_ROTANTE_FINE_LINEA',
+      isHighSpeed: highSpeed,
+    };
+  }
+  if (isOemHighSpeedHint) {
+    return {
+      nominalRpm: 12000.0,
+      machineClass: 'TPL_06_MANDRINO_OEM',
+      isHighSpeed: true,
+    };
+  }
+  // Default backward-compatible Bema Silkworm rotary arm regime (50 RPM nominal -> >55 RPM = 110% overspeed)
+  return {
+    nominalRpm: 50.0,
+    machineClass: 'TPL_04_BEMA_SILKWORM',
+    isHighSpeed: false,
+  };
+}
+
+interface AggregatedUpstreamSummary {
+  count: number;
+  runningCount: number;
+  faultCount: number;
+  totalCadenzaOra: number;
+  avgBufferSat: number;
+  faultRatio: number;
+  lines: Array<{
+    nome: string;
+    templateCode: string;
+    operational_state: string;
+    cadenza_pezzi_ora: number;
+    saturazione_buffer: number;
+  }>;
+}
+
+function aggregateUpstreamLines(raw: unknown): AggregatedUpstreamSummary | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const lines = raw
+    .filter((item): item is Record<string, any> => Boolean(item && typeof item === 'object'))
+    .map((item, idx) => {
+      const state = String(item.operational_state || item.stato || 'IN_MARCIA').toUpperCase();
+      const satRaw = finiteOr(item.saturazione_buffer ?? item.saturazione_buffer_pct, 0);
+      const satNorm = satRaw > 1 ? Math.min(1, satRaw / 100) : Math.max(0, satRaw);
+      return {
+        nome: String(item.nome || item.name || item.id || `Linea_${idx + 1}`),
+        templateCode: String(item.templateCode || item.template_code || 'TPL_04_FINE_LINEA'),
+        operational_state: state,
+        cadenza_pezzi_ora: Math.max(0, finiteOr(item.cadenza_pezzi_ora ?? item.cadenza_ora ?? item.pezzi_ora, 0)),
+        saturazione_buffer: Number(satNorm.toFixed(3)),
+      };
+    });
+  if (lines.length === 0) return null;
+
+  const faultCount = lines.filter(l =>
+    l.operational_state.includes('ALLARME') ||
+    l.operational_state.includes('STOP') ||
+    l.operational_state.includes('FAULT') ||
+    l.operational_state.includes('BLOCCO')
+  ).length;
+  const runningCount = lines.length - faultCount;
+  const totalCadenzaOra = Number(lines.reduce((acc, l) => acc + l.cadenza_pezzi_ora, 0).toFixed(1));
+  const avgBufferSat = Number((lines.reduce((acc, l) => acc + l.saturazione_buffer, 0) / lines.length).toFixed(3));
+  return {
+    count: lines.length,
+    runningCount,
+    faultCount,
+    totalCadenzaOra,
+    avgBufferSat,
+    faultRatio: Number((faultCount / lines.length).toFixed(2)),
+    lines,
+  };
+}
+
+interface AggregatedWarehouseSummary {
+  count: number;
+  totalFreeCells: number;
+  weightedSatPct: number;
+  warehouses: Array<{ nome: string; templateCode: string; celle_libere_3d: number; saturazione_wms: number }>;
+}
+
+function aggregateWarehouses(raw: unknown): AggregatedWarehouseSummary | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const warehouses = raw
+    .filter((w): w is Record<string, any> => Boolean(w && typeof w === 'object'))
+    .map((w, idx) => ({
+      nome: String(w.nome || w.name || w.id || `Magazzino_${idx + 1}`),
+      templateCode: String(w.templateCode || w.template_code || 'TPL_03_INTRALOGISTICA'),
+      celle_libere_3d: Math.max(0, Math.floor(finiteOr(w.celle_libere_3d ?? w.celle_libere, 40))),
+      saturazione_wms: Math.min(100, Math.max(0, finiteOr(w.saturazione_wms ?? w.saturazione, 70))),
+    }));
+  if (warehouses.length === 0) return null;
+  const totalFreeCells = warehouses.reduce((acc, w) => acc + w.celle_libere_3d, 0);
+  const weightedSatPct = Number(
+    (warehouses.reduce((acc, w) => acc + w.saturazione_wms, 0) / warehouses.length).toFixed(1)
+  );
+  return { count: warehouses.length, totalFreeCells, weightedSatPct, warehouses };
+}
+
+interface AggregatedFleetSummary {
+  count: number;
+  totalVehicles: number;
+  totalCriticalNodes: number;
+  hasConflict: boolean;
+  fleets: Array<{ nome: string; templateCode: string; navette_attive: number; nodi_critici: number }>;
+}
+
+function aggregateFleets(raw: unknown): AggregatedFleetSummary | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const fleets = raw
+    .filter((f): f is Record<string, any> => Boolean(f && typeof f === 'object'))
+    .map((f, idx) => ({
+      nome: String(f.nome || f.name || f.id || `Flotta_${idx + 1}`),
+      templateCode: String(f.templateCode || f.template_code || 'TPL_02_VEICOLI_MOBILI'),
+      navette_attive: Math.max(0, Math.floor(finiteOr(f.navette_attive ?? f.veicoli_attivi, 1))),
+      nodi_critici: Math.max(0, Math.floor(finiteOr(f.nodi_critici ?? f.incroci_condivisi, 0))),
+      conflitto: Boolean(f.conflitto_rilevato),
+    }));
+  if (fleets.length === 0) return null;
+  return {
+    count: fleets.length,
+    totalVehicles: fleets.reduce((acc, f) => acc + f.navette_attive, 0),
+    totalCriticalNodes: fleets.reduce((acc, f) => acc + f.nodi_critici, 0),
+    hasConflict: fleets.some(f => f.conflitto),
+    fleets: fleets.map(({ conflitto: _c, ...rest }) => rest),
+  };
 }
 
 export const QuantumEngine = {
@@ -815,7 +1026,7 @@ export const QuantumEngine = {
     const c = Math.max(0, Math.floor(finiteOr(camion_attesa, 14)));
     const sat = Math.min(1.0, Math.max(0.0, finiteOr(saturazione_buffer, 0.75)));
 
-    const { most_probable, distribution } = sampleQuantumCircuit(4, false, sat, `c13:${c}:${sat}`);
+    const { most_probable, distribution } = sampleQuantumCircuit(4, true, sat, `c13:${c}:${sat}`);
     // FORMULA: round(float(c * 3.8 * sat), 1) -> Con 14 camion e 0.75 buffer -> 39.9 min
     const tempo_medio_attesa_min = Number((c * 3.8 * sat).toFixed(1));
     const stato_num = parseInt(most_probable, 2) || 0;
@@ -871,56 +1082,96 @@ export const QuantumEngine = {
     };
   },
 
-  // [14] Quantum Fourier Transform (QFT) - Bema Silkworm Frequencies (🔒)
+  // [14] Quantum Fourier Transform (QFT) - Rotational & Spindle Frequencies (🔒 internal)
   calcolo_14_qft(
     rpm_tavola_bema: number = 48.5,
     vibrazione_cuscinetti_g: number = 0.36,
-    pre_stiro_pct: number = 250.0
+    pre_stiro_pct: number = 250.0,
+    options?: {
+      rpm_nominale?: number;
+      machineClass?: string;
+      isHighSpeed?: boolean;
+    }
   ) {
     const rpm = Math.max(0.0, finiteOr(rpm_tavola_bema, 48.5));
     const vib = Math.min(3.0, Math.max(0.0, finiteOr(vibrazione_cuscinetti_g, 0.36)));
     const pre = Math.min(400.0, Math.max(0.0, finiteOr(pre_stiro_pct, 250.0)));
 
-    // FORMULA: round(rpm / 60.0, 3) -> Con 48.5 RPM -> 0.808 Hz
-    const f0_hz = Number((rpm / 60.0).toFixed(3));
+    const rpm_nominale_rif = options?.rpm_nominale && options.rpm_nominale > 0 ? options.rpm_nominale : 50.0;
+    const isHighSpeed = options?.isHighSpeed ?? rpm_nominale_rif > 120;
+    const machineClass = options?.machineClass || (isHighSpeed ? 'TPL_06_MANDRINO_OEM' : 'TPL_04_BEMA_SILKWORM');
 
-    const { most_probable, distribution } = sampleQuantumCircuit(4, true, Math.min(0.95, Math.max(0.05, vib * 0.8)), `c14:${rpm}:${vib}:${pre}`);
-    const anomaly = vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G || rpm > INDUSTRIAL_THRESHOLDS.BEMA_RPM_WARN;
+    // FORMULA: round(rpm / 60.0, 3) -> Con 48.5 RPM -> 0.808 Hz; scalato sul regime nominale
+    const f0_hz = Number((rpm / 60.0).toFixed(3));
+    const f0_nominale_hz = Number((rpm_nominale_rif / 60.0).toFixed(3));
+    const rapporto_regime_pct = Number(((rpm / rpm_nominale_rif) * 100.0).toFixed(1));
+    const indice_armonico_relativo = Number((f0_hz / Math.max(0.001, f0_nominale_hz)).toFixed(3));
+
+    const overspeedThresholdPct = isHighSpeed ? 115.0 : 110.0; // 110% di 50 RPM = 55 RPM (parità Bema storica)
+    const overspeed_rilevato = rapporto_regime_pct > overspeedThresholdPct;
+    const overspeedLimitRpm = Number(((rpm_nominale_rif * overspeedThresholdPct) / 100.0).toFixed(1));
+
+    const { most_probable, distribution } = sampleQuantumCircuit(
+      4,
+      true,
+      Math.min(0.95, Math.max(0.05, vib * 0.8)),
+      `c14:${rpm}:${vib}:${pre}:${rpm_nominale_rif}`
+    );
+    const vibAnomaly = vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G;
+    const anomaly = vibAnomaly || overspeed_rilevato;
     const diagnosi = anomaly ? "ALLARME MANUTENZIONE PREDITTIVA" : "CUSCINETTI REGOLARI";
     const motivo_allarme = anomaly
-      ? (vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G && rpm > INDUSTRIAL_THRESHOLDS.BEMA_RPM_WARN
-        ? `Vibrazione oltre soglia (${vib} g) + Velocità tavola elevata (${rpm} RPM)`
-        : vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G
+      ? (vibAnomaly && overspeed_rilevato
+        ? `Vibrazione oltre soglia (${vib} g) + Fuori regime (${rpm} RPM / ${rapporto_regime_pct}% di ${rpm_nominale_rif} RPM)`
+        : vibAnomaly
           ? `Vibrazione cuscinetti oltre soglia (${vib} g > 0.50 g)`
-          : `Velocità tavola oltre soglia (${rpm} RPM > 55 RPM)`)
+          : `Fuori regime oltre soglia (${rpm} RPM > ${overspeedLimitRpm} RPM, ${rapporto_regime_pct}% del nominale)`)
       : undefined;
 
     return {
       calcolo_id: 14,
-      calcolo: "Quantum Fourier Transform (QFT) - Bema Silkworm Frequencies",
-      sotto_funzione: "Bema Wrapping Controller",
+      calcolo: isHighSpeed
+        ? "Quantum Fourier Transform (QFT) - Mandrini/Assi OEM (TPL_06)"
+        : "Quantum Fourier Transform (QFT) - Bema Silkworm Frequencies",
+      sotto_funzione: isHighSpeed ? "Spindle & Drive FFT Monitor" : "Bema Wrapping Controller",
       rpm_tavola_bema: rpm,
+      rpm_nominale_rif,
+      rapporto_regime_pct,
+      overspeed_rilevato,
+      overspeed_soglia_rpm: overspeedLimitRpm,
+      classe_macchina_qft: machineClass,
       vibrazione_cuscinetti_g: vib,
       frequenza_fondamentale_hz: f0_hz,
+      frequenza_nominale_hz: f0_nominale_hz,
+      indice_armonico_relativo,
       stato_qubit_frequenza: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
       diagnosi_vibrazionale: diagnosi,
       ...(motivo_allarme ? { motivo_allarme } : {}),
       distribuzione_campionata: distribution,
-      metrica_principale_etichetta: "Frequenza Fondamentale (f0)",
+      metrica_principale_etichetta: isHighSpeed ? "Frequenza Mandrino (f0 / nom.)" : "Frequenza Fondamentale (f0)",
       metrica_principale_valore: `${f0_hz} Hz`,
       metriche_dettagliate: {
         "Frequenza Fondamentale (f0)": `${f0_hz} Hz`,
-        "RPM Tavola Bema": `${rpm} RPM`,
+        "Regime / Nominale": `${rpm} / ${rpm_nominale_rif} RPM (${rapporto_regime_pct}%)`,
+        "Rapporto Armonico": `${indice_armonico_relativo}x`,
         "Vibrazione Cuscinetti": `${vib} g`,
-        "Pre-stiro Applicato": `${pre}%`,
+        "Classe Macchina": machineClass,
         "Stato Diagnostico": diagnosi,
         "Qubit Spettrale": most_probable
       },
-      diagnostica_spettrale: `${diagnosi} (f0: ${f0_hz} Hz a ${rpm} RPM)`,
-      azione_correttiva_suggerita: !anomaly ? "Ciclo di fasciatura regolare." : "Rallentare tavola Bema e programmare lubrificazione/controllo cuscinetto.",
-      dati_elaborati: { rpm_tavola_bema: rpm, vibrazione_cuscinetti_g: vib, pre_stiro_pct: pre }
+      diagnostica_spettrale: `${diagnosi} (f0: ${f0_hz} Hz, ${rapporto_regime_pct}% di ${rpm_nominale_rif} RPM)`,
+      azione_correttiva_suggerita: !anomaly
+        ? (isHighSpeed ? "Regime mandrino e spettro vibrazionale regolari." : "Ciclo di fasciatura regolare.")
+        : "Ridurre regime rotazione e programmare lubrificazione/controllo cuscinetto.",
+      dati_elaborati: {
+        rpm_tavola_bema: rpm,
+        rpm_nominale_rif,
+        vibrazione_cuscinetti_g: vib,
+        pre_stiro_pct: pre,
+        classe_macchina_qft: machineClass
+      }
     };
   },
 
@@ -1045,28 +1296,66 @@ export const QuantumEngine = {
     };
   },
 
-  // [17] Quantum Bipartite Matching - Fleet Battery Allocator BMS (🔓)
+  // [17] Quantum Bipartite Matching - Fleet Battery Allocator BMS (🔒)
   calcolo_17_matching(
     missioni_urgenti: number = 8,
     soc_medio_flotta_pct: number = 64.5,
     temperatura_batterie_c: number = 34.2,
-    soc_min_rilevato_pct?: number
+    soc_min_rilevato_pct?: number,
+    options?: {
+      chimiche_rilevate?: BatteryChem[];
+      socCritThreshold?: number;
+      socWarnThreshold?: number;
+      tempWarnThreshold?: number;
+      tempCritThreshold?: number;
+      veicoli_valutati?: number;
+    }
   ) {
     const m = Math.max(0, Math.floor(finiteOr(missioni_urgenti, 8)));
     const soc = Math.min(100.0, Math.max(0.0, finiteOr(soc_medio_flotta_pct, 64.5)));
     const temp = Math.min(80.0, Math.max(-10.0, finiteOr(temperatura_batterie_c, 34.2)));
     const socMin = soc_min_rilevato_pct !== undefined ? finiteOr(soc_min_rilevato_pct, soc) : soc;
 
-    // FORMULA: round(float(min(99.0, max(50.0, (soc * 0.85) + ((45.0 - temp) * 0.5)))), 1)
-    const efficienza_matching = Number(Math.min(99.0, Math.max(25.0, (soc * 0.85) + ((45.0 - temp) * 0.5))).toFixed(1));
-    const { most_probable, distribution } = sampleQuantumCircuit(4, false, Math.max(0.05, (100.0 - efficienza_matching) / 100.0), `c17:${m}:${soc}:${temp}:${socMin}`);
+    const socCrit = options?.socCritThreshold ?? INDUSTRIAL_THRESHOLDS.LGV_SOC_CRIT_PCT;
+    const socWarn = options?.socWarnThreshold ?? INDUSTRIAL_THRESHOLDS.LGV_SOC_WARN_PCT;
+    const tempWarn = options?.tempWarnThreshold ?? INDUSTRIAL_THRESHOLDS.LGV_TEMP_BATTERIA_WARN_C;
+    const tempCrit = options?.tempCritThreshold ?? tempWarn + 10;
+    const chemLabels = options?.chimiche_rilevate?.length ? options.chimiche_rilevate : ['NMC'];
 
-    const isCrit = socMin < INDUSTRIAL_THRESHOLDS.LGV_SOC_CRIT_PCT || efficienza_matching < 55.0;
-    const isWarn = !isCrit && (socMin < INDUSTRIAL_THRESHOLDS.LGV_SOC_WARN_PCT || temp > INDUSTRIAL_THRESHOLDS.LGV_TEMP_BATTERIA_WARN_C || efficienza_matching < 65.0);
+    const isDefaultNmc = !options?.chimiche_rilevate?.length || (chemLabels.length === 1 && chemLabels[0] === 'NMC');
+    let efficienza_matching: number;
+    if (isDefaultNmc) {
+      // FORMULA LEGACY (NMC): round(float(min(99.0, max(25.0, (soc * 0.85) + ((tempWarn - temp) * 0.5)))), 1)
+      efficienza_matching = Number(Math.min(99.0, Math.max(25.0, (soc * 0.85) + ((tempWarn - temp) * 0.5))).toFixed(1));
+    } else {
+      const refSoc = socMin;
+      const baseEff =
+        refSoc >= socWarn
+          ? 68.0 + ((refSoc - socWarn) / Math.max(1, 100 - socWarn)) * 31.0
+          : refSoc >= socCrit
+            ? 56.0 + ((refSoc - socCrit) / Math.max(1, socWarn - socCrit)) * 11.5
+            : 25.0 + (refSoc / Math.max(1, socCrit)) * 29.0;
+      const tempAdj =
+        temp > tempCrit
+          ? -30.0
+          : temp > tempWarn
+            ? -Math.min(6.0, (temp - tempWarn) * 0.4)
+            : Math.min(4.0, (tempWarn - temp) * 0.25);
+      efficienza_matching = Number(Math.min(99.0, Math.max(25.0, baseEff + tempAdj)).toFixed(1));
+    }
+    const { most_probable, distribution } = sampleQuantumCircuit(
+      4,
+      true,
+      Math.max(0.05, (100.0 - efficienza_matching) / 100.0),
+      `c17:${m}:${soc}:${temp}:${socMin}:${chemLabels.join(',')}`
+    );
+
+    const isCrit = socMin < socCrit || temp > tempCrit || efficienza_matching < 55.0;
+    const isWarn = !isCrit && (socMin < socWarn || temp > tempWarn || efficienza_matching < 65.0);
     const motivo_allarme = isCrit
-      ? `Batteria critica (SoC min ${socMin}%, efficienza ${efficienza_matching}%)`
+      ? `Batteria critica (${chemLabels.join('/')} - SoC min ${socMin}%, Temp ${temp}°C, eff. ${efficienza_matching}%)`
       : isWarn
-        ? `Batteria sotto soglia attenzione (SoC ${socMin}%, Temp ${temp}°C)`
+        ? `Batteria sotto soglia attenzione (${chemLabels.join('/')} - SoC ${socMin}%, Temp ${temp}°C)`
         : undefined;
 
     return {
@@ -1077,6 +1366,11 @@ export const QuantumEngine = {
       soc_medio_flotta_pct: soc,
       soc_min_rilevato_pct: socMin,
       temperatura_batterie_c: temp,
+      chimiche_rilevate: chemLabels,
+      soglia_soc_crit_pct: socCrit,
+      soglia_soc_warn_pct: socWarn,
+      soglia_temp_warn_c: tempWarn,
+      ...(options?.veicoli_valutati ? { veicoli_valutati: options.veicoli_valutati } : {}),
       efficienza_accoppiamento_pct: efficienza_matching,
       ...(motivo_allarme ? { motivo_allarme } : {}),
       stato_qubit_allocazione: most_probable,
@@ -1089,16 +1383,22 @@ export const QuantumEngine = {
         "Efficienza Accoppiamento": `${efficienza_matching}%`,
         "SoC Medio Flotta": `${soc}%`,
         "Temperatura Batterie": `${temp} °C`,
+        "Chimiche Rilevate": chemLabels.join(', '),
         "Missioni Urgenti": `${m}`,
         "Qubit Allocazione": most_probable
       },
       stato_flotta_bms: isCrit
         ? `CRITICO - Ricarica Urgente Richiesta (${efficienza_matching}%)`
         : isWarn
-          ? `ATTENZIONE - Monitoraggio Batteria LGV (${efficienza_matching}%)`
+          ? `ATTENZIONE - Monitoraggio Batteria Flotta (${efficienza_matching}%)`
           : `OTTIMALE - Accoppiamento BMS Approvato (${efficienza_matching}%)`,
-      azione_correttiva_suggerita: !isCrit && !isWarn ? "Assegnazione missioni approvata." : "Inviare navette con batteria scarica o calda alle piastre di ricarica.",
-      dati_elaborati: { missioni_urgenti: m, soc_medio_flotta_pct: soc, temperatura_batterie_c: temp }
+      azione_correttiva_suggerita: !isCrit && !isWarn ? "Assegnazione missioni approvata." : "Inviare veicoli/shuttle con batteria scarica o calda alle piastre di ricarica.",
+      dati_elaborati: {
+        missioni_urgenti: m,
+        soc_medio_flotta_pct: soc,
+        temperatura_batterie_c: temp,
+        chimiche_rilevate: chemLabels
+      }
     };
   },
 
@@ -1107,19 +1407,34 @@ export const QuantumEngine = {
     coppia_motori_nm: number = 185.0,
     pressione_vuoto_bar: number = -0.78,
     corrente_joint_ampere: number = 14.2,
-    forza_pinze_n: number = 480.0
+    forza_pinze_n: number = 480.0,
+    options?: {
+      coppia_nominale_nm?: number;
+      robotClass?: string;
+    }
   ) {
     const c_nm = Math.max(0.0, finiteOr(coppia_motori_nm, 185.0));
     const p_bar = Math.min(0.0, Math.max(-1.0, finiteOr(pressione_vuoto_bar, -0.78)));
     const i_amp = Math.max(0.0, finiteOr(corrente_joint_ampere, 14.2));
     const pinze = Math.max(0.0, finiteOr(forza_pinze_n, 480.0));
 
-    const { most_probable, distribution } = sampleQuantumCircuit(4, true, Math.min(0.95, (c_nm / 320.0)), `c18:${c_nm}:${p_bar}:${i_amp}:${pinze}`);
-    const scale_coppia = c_nm / 200.0;
+    const coppia_nominale_nm = options?.coppia_nominale_nm && options.coppia_nominale_nm > 0
+      ? options.coppia_nominale_nm
+      : INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM;
+    const classe_robot_rilevata = options?.robotClass || 'STANDARD_E80';
+    const carico_coppia_pct = Number(((c_nm / coppia_nominale_nm) * 100.0).toFixed(1));
+
+    const { most_probable, distribution } = sampleQuantumCircuit(
+      4,
+      true,
+      Math.min(0.95, Math.max(0.05, c_nm / (coppia_nominale_nm * 0.8))),
+      `c18:${c_nm}:${p_bar}:${i_amp}:${pinze}:${coppia_nominale_nm}`
+    );
+    const scale_coppia = c_nm / (coppia_nominale_nm * 0.5);
     const scale_corrente = i_amp / 15.0;
     const energia = Number((-1.45 - (scale_coppia * 0.35) - (scale_corrente * 0.08)).toFixed(4));
     const vuoto_conforme = p_bar <= INDUSTRIAL_THRESHOLDS.ROBOT_VUOTO_MAX_BAR;
-    const coppia_conforme = c_nm <= INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM;
+    const coppia_conforme = carico_coppia_pct <= 100.0;
     const pinze_conformi = pinze >= INDUSTRIAL_THRESHOLDS.ROBOT_PINZE_MIN_N;
 
     const vibrazione_giunti_mm = Number((0.12 + Math.abs(energia) * 0.04).toFixed(3));
@@ -1134,7 +1449,7 @@ export const QuantumEngine = {
     if (isAlarm) {
       const reasons: string[] = [];
       if (!vuoto_conforme) reasons.push(`Pressione vuoto insufficiente (${p_bar} bar > -0.65 bar)`);
-      if (!coppia_conforme) reasons.push(`Coppia motori oltre soglia (${c_nm} Nm > 400 Nm)`);
+      if (!coppia_conforme) reasons.push(`Coppia motori oltre soglia nominale (${c_nm} Nm / ${coppia_nominale_nm} Nm = ${carico_coppia_pct}%)`);
       if (!pinze_conformi) reasons.push(`Forza pinze insufficiente (${pinze} N < 300 N)`);
       if (energiaCritica) reasons.push(`Energia meccanica giunti elevata (${energia} eV)`);
       motivo_allarme = reasons.join(" + ");
@@ -1146,6 +1461,9 @@ export const QuantumEngine = {
       metodo: "VQE Variazionale Reale con Hamiltoniana di Spin (4 Qubit)",
       sotto_funzione: "Robotic Palletizer Dynamics",
       coppia_motori_nm: c_nm,
+      coppia_nominale_nm,
+      carico_coppia_pct,
+      classe_robot_rilevata,
       pressione_vuoto_bar: p_bar,
       corrente_joint_ampere: i_amp,
       forza_pinze_n: pinze,
@@ -1162,36 +1480,53 @@ export const QuantumEngine = {
       metrica_principale_valore: `${energia} eV`,
       metriche_dettagliate: {
         "Energia Ground State": `${energia} eV`,
+        "Carico Coppia": `${carico_coppia_pct}% (${c_nm}/${coppia_nominale_nm} Nm)`,
+        "Classe Robot": classe_robot_rilevata,
         "Tenuta Vuoto": tenuta_vuoto_pinza,
         "Vibrazione Giunti": `${vibrazione_giunti_mm} mm`,
-        "Stato Manutenzione": stato_manutenzione,
-        "Coppia Rilevata": `${c_nm} Nm`,
-        "Pressione Vuoto": `${p_bar} bar`
+        "Stato Manutenzione": stato_manutenzione
       },
       diagnostica_pallettizzatore: stato_manutenzione,
       azione_correttiva_suggerita: !isAlarm ? "Profilo presa strato idoneo." : "Verificare circuito ventose vuoto e ridurre coppia/velocità assi robot.",
-      dati_elaborati: { coppia_motori_nm: c_nm, pressione_vuoto_bar: p_bar, corrente_joint_ampere: i_amp, forza_pinze_n: pinze }
+      dati_elaborati: {
+        coppia_motori_nm: c_nm,
+        coppia_nominale_nm,
+        carico_coppia_pct,
+        classe_robot_rilevata,
+        pressione_vuoto_bar: p_bar,
+        corrente_joint_ampere: i_amp,
+        forza_pinze_n: pinze
+      }
     };
   },
 
-  // [19] Quantum Knapsack & Microgrid Peak Shaving (🔓)
+  // [19] Quantum Knapsack & Microgrid Peak Shaving (🔒)
   calcolo_19_charging_knapsack(
     potenza_erogata_totale_kw: number = 87.5,
     temp_piastre_c: number = 42.5,
-    livello_supercondensatori_pct: number = 68.0
+    livello_supercondensatori_pct: number = 68.0,
+    potenza_contrattuale_kw: number = INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW
   ) {
     const p_kw = Math.max(0.0, finiteOr(potenza_erogata_totale_kw, 87.5));
     const t_c = finiteOr(temp_piastre_c, 42.5);
     const sc_pct = Math.min(100.0, Math.max(0.0, finiteOr(livello_supercondensatori_pct, 68.0)));
+    const p_contr = Math.max(10.0, finiteOr(potenza_contrattuale_kw, INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW));
+    const soglia_warn_kw = Number((p_contr * (INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_WARN_KW / INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW)).toFixed(1));
+    const utilizzo_cabina_pct = Number(((p_kw / p_contr) * 100.0).toFixed(1));
 
-    // FORMULA BASELINE: p_kw * 0.28 -> Con 87.5 kW -> 24.5 kW (con derating termico/sovraccarico oltre soglia critica)
-    const derating = p_kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW ? 0.85 : 1.0;
+    // FORMULA BASELINE: p_kw * 0.28 -> Con 87.5 kW -> 24.5 kW (con derating oltre potenza contrattuale di cabina)
+    const derating = p_kw > p_contr ? 0.85 : 1.0;
     const picco_tagliato = Number((p_kw * 0.28 * derating).toFixed(1));
     const energia_recuperata = Number((p_kw * (sc_pct / 100.0) * 0.45 * derating).toFixed(2));
 
-    const { most_probable, distribution } = sampleQuantumCircuit(4, false, Math.min(0.95, Math.max(0.1, p_kw / 150.0)), `c19:${p_kw}:${t_c}:${sc_pct}`);
-    const isCrit = t_c > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_CRIT_C || p_kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW;
-    const isWarn = !isCrit && (t_c > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_WARN_C || p_kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_WARN_KW);
+    const { most_probable, distribution } = sampleQuantumCircuit(
+      4,
+      true,
+      Math.min(0.95, Math.max(0.1, p_kw / (p_contr * 1.25))),
+      `c19:${p_kw}:${t_c}:${sc_pct}:${p_contr}`
+    );
+    const isCrit = t_c > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_CRIT_C || p_kw > p_contr;
+    const isWarn = !isCrit && (t_c > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_WARN_C || p_kw > soglia_warn_kw);
     const stato_termico = isCrit
       ? "ALLARME SOVRATEMPERATURA / SOVRACCARICO"
       : isWarn
@@ -1202,7 +1537,7 @@ export const QuantumEngine = {
     if (isCrit || isWarn) {
       const reasons: string[] = [];
       if (t_c > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_WARN_C) reasons.push(`Temperatura piastre elevata (${t_c} °C)`);
-      if (p_kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_WARN_KW) reasons.push(`Potenza erogata elevata (${p_kw} kW)`);
+      if (p_kw > soglia_warn_kw) reasons.push(`Potenza cabina al ${utilizzo_cabina_pct}% (${p_kw} / ${p_contr} kW)`);
       motivo_allarme = reasons.join(" + ");
     }
 
@@ -1211,6 +1546,10 @@ export const QuantumEngine = {
       calcolo: "Quantum Knapsack & Microgrid Peak Shaving",
       sotto_funzione: "Fast Charging Station Optimizer",
       potenza_erogata_totale_kw: p_kw,
+      potenza_contrattuale_kw: p_contr,
+      soglia_warn_kw,
+      soglia_derating_kw: p_contr,
+      utilizzo_cabina_pct,
       temp_piastre_c: t_c,
       livello_supercondensatori_pct: sc_pct,
       picco_tagliato_kw: picco_tagliato,
@@ -1228,15 +1567,20 @@ export const QuantumEngine = {
       metrica_principale_valore: `${picco_tagliato} kW`,
       metriche_dettagliate: {
         "Picco Tagliato": `${picco_tagliato} kW`,
+        "Utilizzo Cabina": `${utilizzo_cabina_pct}% (${p_kw}/${p_contr} kW)`,
         "Energia Recuperata": `${energia_recuperata} kWh`,
-        "Potenza Erogata": `${p_kw} kW`,
         "Temp Piastre": `${t_c} °C`,
         "Supercondensatori": `${sc_pct}%`,
         "Qubit Knapsack": most_probable
       },
       stato_ricarica: stato_termico,
-      azione_correttiva_suggerita: !isCrit && !isWarn ? "Profilo ricarica fast approvato." : "Attivare modulazione knapsack e ventilazione ausiliaria piastre.",
-      dati_elaborati: { potenza_erogata_totale_kw: p_kw, temp_piastre_c: t_c, livello_supercondensatori_pct: sc_pct }
+      azione_correttiva_suggerita: !isCrit && !isWarn ? "Profilo ricarica fast approvato." : `Attivare modulazione knapsack (limite cabina ${p_contr} kW) e ventilazione piastre.`,
+      dati_elaborati: {
+        potenza_erogata_totale_kw: p_kw,
+        potenza_contrattuale_kw: p_contr,
+        temp_piastre_c: t_c,
+        livello_supercondensatori_pct: sc_pct
+      }
     };
   },
 
@@ -1369,25 +1713,476 @@ export const QuantumEngine = {
     };
   },
 
+  calcolo_22_smarttrack_qoc(
+    mover_attivi: number = 24,
+    velocita_mover_ms: number = 4.0,
+    temp_statore_c: number = 44.8,
+    errore_inseguimento_um: number = 12.0,
+    gap_levitazione_mm: number = 2.5,
+    accelerazione_mover_ms2: number = 28.5
+  ) {
+    const mover = Math.max(1, Math.round(finiteOr(mover_attivi, 24)));
+    const vel = Math.max(0.0, finiteOr(velocita_mover_ms, 4.0));
+    const tStat = finiteOr(temp_statore_c, 44.8);
+    const errUm = Math.max(0.0, finiteOr(errore_inseguimento_um, 12.0));
+    const gapMm = Math.max(0.0, finiteOr(gap_levitazione_mm, 2.5));
+    const accel = Math.max(0.0, finiteOr(accelerazione_mover_ms2, 28.5));
+
+    const bias = Math.min(0.95, Math.max(0.08, (errUm / 120.0) * 0.55 + Math.max(0, tStat - 40.0) / 100.0));
+    const { most_probable, distribution } = sampleQuantumCircuit(4, false, bias, `c22:${mover}:${vel}:${tStat}:${errUm}:${gapMm}`);
+    const isCrit =
+      tStat > INDUSTRIAL_THRESHOLDS.SMART_TRACK_TEMP_CRIT_C ||
+      errUm > INDUSTRIAL_THRESHOLDS.SMART_TRACK_ERR_CRIT_UM ||
+      gapMm < INDUSTRIAL_THRESHOLDS.SMART_TRACK_GAP_CRIT_MM;
+    const isWarn =
+      !isCrit &&
+      (tStat > INDUSTRIAL_THRESHOLDS.SMART_TRACK_TEMP_WARN_C ||
+        errUm > INDUSTRIAL_THRESHOLDS.SMART_TRACK_ERR_WARN_UM ||
+        gapMm < INDUSTRIAL_THRESHOLDS.SMART_TRACK_GAP_WARN_MM);
+    const stabilitaPct = Number(
+      Math.max(15.0, Math.min(99.8, 99.2 - errUm * 0.35 - Math.max(0.0, tStat - 45.0) * 0.9 - Math.max(0.0, 2.0 - gapMm) * 18.0)).toFixed(1)
+    );
+    const statoTrack = isCrit
+      ? "CRITICO - Derating / Collisione Mover"
+      : isWarn
+        ? "ATTENZIONE - Deriva Termica / Inseguimento"
+        : "OTTIMALE - Levitazione Stabile";
+
+    return {
+      calcolo_id: 22,
+      calcolo: "Quantum Optimal Control (QOC) - Smart Track Dynamics",
+      sotto_funzione: "Magnetic Levitation & Linear Mover Control",
+      mover_attivi: mover,
+      velocita_mover_ms: vel,
+      accelerazione_mover_ms2: accel,
+      temp_statore_c: tStat,
+      errore_inseguimento_um: errUm,
+      gap_levitazione_mm: gapMm,
+      stabilita_levitazione_pct: stabilitaPct,
+      stato_track: statoTrack,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Stabilità Levitazione Mover",
+      metrica_principale_valore: `${stabilitaPct}%`,
+      metriche_dettagliate: {
+        "Stabilità Levitazione": `${stabilitaPct}%`,
+        "Errore Inseguimento": `${errUm} µm`,
+        "Temp Statore": `${tStat} °C`,
+        "Gap Levitazione": `${gapMm} mm`,
+        "Mover Attivi": `${mover}`,
+        "Stato Track": statoTrack
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Ridurre immediatamente la velocità dei mover e verificare raffreddamento bobine."
+        : isWarn
+          ? "Calibrare encoder lineari e monitorare temperatura moduli statore."
+          : "Parametri dinamici dei mover ottimali.",
+      dati_elaborati: { mover_attivi: mover, velocita_mover_ms: vel, accelerazione_mover_ms2: accel, temp_statore_c: tStat, errore_inseguimento_um: errUm, gap_levitazione_mm: gapMm }
+    };
+  },
+
+  calcolo_23_oem_process_qaoa(
+    mandrino_rpm: number = 12000.0,
+    pressione_pressa_bar: number = 240.0,
+    temperatura_processo_c: number = 58.2,
+    scostamento_contorno_um: number = 2.1,
+    scarti_pct: number = 0.15
+  ) {
+    const rpm = Math.max(0.0, finiteOr(mandrino_rpm, 12000.0));
+    const press = Math.max(0.0, finiteOr(pressione_pressa_bar, 240.0));
+    const temp = finiteOr(temperatura_processo_c, 58.2);
+    const scost = Math.max(0.0, finiteOr(scostamento_contorno_um, 2.1));
+    const scarti = Math.max(0.0, finiteOr(scarti_pct, 0.15));
+
+    const bias = Math.min(0.95, Math.max(0.08, (press / 320.0) * 0.45 + (temp / 130.0) * 0.35 + (scarti / 10.0) * 0.2));
+    // Entanglement = true: rispecchia i gate cudaq.x.ctrl in calcolo_23_oem_process_qaoa.py e isCrossCategory: true
+    const { most_probable, distribution } = sampleQuantumCircuit(4, true, bias, `c23:${rpm}:${press}:${temp}:${scost}:${scarti}`);
+    const isCrit =
+      scarti > INDUSTRIAL_THRESHOLDS.OEM_SCARTI_CRIT_PCT ||
+      temp > INDUSTRIAL_THRESHOLDS.OEM_TEMP_CRIT_C ||
+      scost > INDUSTRIAL_THRESHOLDS.OEM_SCOSTAMENTO_CRIT_UM;
+    const isWarn =
+      !isCrit &&
+      (scarti > INDUSTRIAL_THRESHOLDS.OEM_SCARTI_WARN_PCT ||
+        temp > INDUSTRIAL_THRESHOLDS.OEM_TEMP_WARN_C ||
+        scost > INDUSTRIAL_THRESHOLDS.OEM_SCOSTAMENTO_WARN_UM);
+    const resaPct = Number(
+      Math.max(10.0, Math.min(99.9, 100.0 - scarti - Math.max(0.0, scost - 3.0) * 0.45)).toFixed(2)
+    );
+    const statoProcesso = isCrit
+      ? "CRITICO - Deriva Qualità / Fuori Tolleranza"
+      : isWarn
+        ? "ATTENZIONE - Deriva Termica / Scarti"
+        : "OTTIMALE - Processo OEM Conforme";
+
+    return {
+      calcolo_id: 23,
+      calcolo: "Quantum Annealing (QAOA) - Processo & Qualità OEM",
+      sotto_funzione: "OEM Process Quality & Yield Optimization",
+      mandrino_rpm: rpm,
+      pressione_pressa_bar: press,
+      temperatura_processo_c: temp,
+      scostamento_contorno_um: scost,
+      scarti_pct: scarti,
+      resa_qualita_pct: resaPct,
+      stato_processo: statoProcesso,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Resa Qualità Processo OEM",
+      metrica_principale_valore: `${resaPct}%`,
+      metriche_dettagliate: {
+        "Resa Qualità": `${resaPct}%`,
+        "Scarti Lotto": `${scarti}%`,
+        "Temp Processo": `${temp} °C`,
+        "Pressione Pressa": `${press} bar`,
+        "Scostamento Contorno": `${scost} µm`,
+        "Stato Processo": statoProcesso
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Fermare la lavorazione, ispezionare utensile/stampo e ritarare profilo termico."
+        : isWarn
+          ? "Compensare offset geometrico e intensificare controlli qualità sul lotto."
+          : "Processo OEM stabile e conforme alle specifiche.",
+      dati_elaborati: { mandrino_rpm: rpm, pressione_pressa_bar: press, temperatura_processo_c: temp, scostamento_contorno_um: scost, scarti_pct: scarti }
+    };
+  },
+
+  calcolo_24_fluids_harmonic(
+    pressione_linea_bar: number = 6.1,
+    portata_fluido_l_h: number = 18500.0,
+    temperatura_fluido_c: number = 18.5,
+    perdita_aria_nl_min: number = 3.4,
+    vibrazione_pompa_g: number = 0.28
+  ) {
+    const press = Math.max(0.0, finiteOr(pressione_linea_bar, 6.1));
+    const portata = Math.max(0.0, finiteOr(portata_fluido_l_h, 18500.0));
+    const temp = finiteOr(temperatura_fluido_c, 18.5);
+    const perdita = Math.max(0.0, finiteOr(perdita_aria_nl_min, 3.4));
+    const vib = Math.max(0.0, finiteOr(vibrazione_pompa_g, 0.28));
+
+    const bias = Math.min(0.95, Math.max(0.08, vib * 0.75 + Math.max(0, 6.0 - press) * 0.12));
+    const { most_probable, distribution } = sampleQuantumCircuit(4, false, bias, `c24:${press}:${portata}:${temp}:${perdita}:${vib}`);
+    const isCrit =
+      vib > INDUSTRIAL_THRESHOLDS.FLUIDI_VIB_CRIT_G ||
+      press < INDUSTRIAL_THRESHOLDS.FLUIDI_PRESS_CRIT_BAR ||
+      temp > INDUSTRIAL_THRESHOLDS.FLUIDI_TEMP_CRIT_C;
+    const isWarn =
+      !isCrit &&
+      (vib > INDUSTRIAL_THRESHOLDS.FLUIDI_VIB_WARN_G ||
+        perdita > INDUSTRIAL_THRESHOLDS.FLUIDI_PERDITA_ARIA_WARN_NL_MIN ||
+        temp > INDUSTRIAL_THRESHOLDS.FLUIDI_TEMP_WARN_C ||
+        press < INDUSTRIAL_THRESHOLDS.FLUIDI_PRESS_WARN_BAR);
+    const rischioCavPct = Number(
+      Math.max(1.0, Math.min(99.0, vib * 75.0 + Math.max(0.0, 5.0 - press) * 18.0 + Math.max(0.0, temp - 40.0) * 0.6)).toFixed(1)
+    );
+    const statoCircuito = isCrit
+      ? "CRITICO - Rischio Cavitazione / Caduta Pressione"
+      : isWarn
+        ? "ATTENZIONE - Vibrazione / Perdite Aria"
+        : "OTTIMALE - Circuito Fluidi Regolare";
+
+    return {
+      calcolo_id: 24,
+      calcolo: "Quantum Harmonic Diagnosis - Fluidi, Pompe & Cavitazione",
+      sotto_funzione: "Fluid Handling, Valves & Pneumatics Health",
+      pressione_linea_bar: press,
+      portata_fluido_l_h: portata,
+      temperatura_fluido_c: temp,
+      perdita_aria_nl_min: perdita,
+      vibrazione_pompa_g: vib,
+      rischio_cavitazione_pct: rischioCavPct,
+      stato_circuito: statoCircuito,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Rischio Cavitazione",
+      metrica_principale_valore: `${rischioCavPct}%`,
+      metriche_dettagliate: {
+        "Rischio Cavitazione": `${rischioCavPct}%`,
+        "Vibrazione Pompa": `${vib} g`,
+        "Pressione Linea": `${press} bar`,
+        "Perdita Aria": `${perdita} Nl/min`,
+        "Temp Fluido": `${temp} °C`,
+        "Stato Circuito": statoCircuito
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Controllare aspirazione pompa, pressione mandata e tenute meccaniche."
+        : isWarn
+          ? "Verificare raccordi pneumatici contro perdite e monitorare spettro vibrazioni."
+          : "Circuito fluidi e aria compressa in condizioni nominali.",
+      dati_elaborati: { pressione_linea_bar: press, portata_fluido_l_h: portata, temperatura_fluido_c: temp, perdita_aria_nl_min: perdita, vibrazione_pompa_g: vib }
+    };
+  },
+
+  calcolo_25_instrumentation_estimation(
+    portata_massica_kg_h: number = 8950.0,
+    livello_serbatoio_pct: number = 74.2,
+    pressione_processo_bar: number = 3.15,
+    ph_valore: number = 6.85,
+    conducibilita_ms_cm: number = 1.42
+  ) {
+    const portata = Math.max(0.0, finiteOr(portata_massica_kg_h, 8950.0));
+    const livello = Math.min(100.0, Math.max(0.0, finiteOr(livello_serbatoio_pct, 74.2)));
+    const press = Math.max(0.0, finiteOr(pressione_processo_bar, 3.15));
+    const ph = Math.min(14.0, Math.max(0.0, finiteOr(ph_valore, 6.85)));
+    const cond = Math.max(0.0, finiteOr(conducibilita_ms_cm, 1.42));
+
+    const bias = Math.min(0.95, Math.max(0.08, (livello / 100.0) * 0.5 + (ph / 14.0) * 0.35));
+    // Entanglement = true: rispecchia i gate cudaq.x.ctrl in calcolo_25_instrumentation_estimation.py e isCrossCategory: true
+    const { most_probable, distribution } = sampleQuantumCircuit(4, true, bias, `c25:${portata}:${livello}:${press}:${ph}:${cond}`);
+    const isCrit =
+      livello < INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MIN_CRIT ||
+      livello > INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MAX_CRIT ||
+      press > INDUSTRIAL_THRESHOLDS.STRUMENTI_PRESS_CRIT_BAR ||
+      ph < INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MIN_CRIT ||
+      ph > INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MAX_CRIT;
+    const isWarn =
+      !isCrit &&
+      (livello < INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MIN_WARN ||
+        livello > INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MAX_WARN ||
+        press > INDUSTRIAL_THRESHOLDS.STRUMENTI_PRESS_WARN_BAR ||
+        ph < INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MIN_WARN ||
+        ph > INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MAX_WARN);
+    const coerenzaPct = Number(
+      Math.max(
+        10.0,
+        Math.min(
+          99.9,
+          99.0 -
+            Math.abs(ph - 7.0) * 6.5 -
+            Math.max(0.0, press - 6.0) * 2.2 -
+            (livello < 10 || livello > 95 ? 12.0 : 0.0)
+        )
+      ).toFixed(1)
+    );
+    const statoBilancio = isCrit
+      ? "CRITICO - Limite Serbatoio / pH / Pressione"
+      : isWarn
+        ? "ATTENZIONE - Deriva Chimico-Fisica"
+        : "OTTIMALE - Bilancio Massa Coerente";
+
+    return {
+      calcolo_id: 25,
+      calcolo: "Quantum State Estimation - Strumentazione & Bilancio Massa",
+      sotto_funzione: "Field Instrumentation & Mass Balance Coherence",
+      portata_massica_kg_h: portata,
+      livello_serbatoio_pct: livello,
+      pressione_processo_bar: press,
+      ph_valore: ph,
+      conducibilita_ms_cm: cond,
+      coerenza_misure_pct: coerenzaPct,
+      stato_bilancio: statoBilancio,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Coerenza Misure Campo",
+      metrica_principale_valore: `${coerenzaPct}%`,
+      metriche_dettagliate: {
+        "Coerenza Misure": `${coerenzaPct}%`,
+        "Livello Serbatoio": `${livello}%`,
+        "Portata Massica": `${portata} kg/h`,
+        "Pressione Processo": `${press} bar`,
+        "pH": `${ph}`,
+        "Conducibilità": `${cond} mS/cm`
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Attivare blocco di sicurezza serbatoio/dosaggio e ritarare sonde di campo."
+        : isWarn
+          ? "Verificare taratura sonda pH/livello radar e bilancio massico in linea."
+          : "Tutte le misure di campo sono coerenti nel bilancio di massa.",
+      dati_elaborati: { portata_massica_kg_h: portata, livello_serbatoio_pct: livello, pressione_processo_bar: press, ph_valore: ph, conducibilita_ms_cm: cond }
+    };
+  },
+
+  calcolo_26_plc_anomaly(
+    scan_time_ms: number = 1.8,
+    cpu_load_pct: number = 42.0,
+    nodi_bus_attivi: number = 64,
+    errori_bus: number = 0,
+    temp_quadro_o_igbt_c: number = 41.2
+  ) {
+    const scan = Math.max(0.0, finiteOr(scan_time_ms, 1.8));
+    const cpu = Math.min(100.0, Math.max(0.0, finiteOr(cpu_load_pct, 42.0)));
+    const nodi = Math.max(0, Math.round(finiteOr(nodi_bus_attivi, 64)));
+    const errBus = Math.max(0, Math.round(finiteOr(errori_bus, 0)));
+    const temp = finiteOr(temp_quadro_o_igbt_c, 41.2);
+
+    const bias = Math.min(0.95, Math.max(0.08, (scan / 25.0) * 0.45 + (cpu / 100.0) * 0.35 + Math.min(0.2, errBus * 0.04)));
+    // Entanglement = true: rispecchia i gate cudaq.x.ctrl in calcolo_26_plc_anomaly.py e isCrossCategory: true
+    const { most_probable, distribution } = sampleQuantumCircuit(4, true, bias, `c26:${scan}:${cpu}:${nodi}:${errBus}:${temp}`);
+    const isCrit =
+      scan > INDUSTRIAL_THRESHOLDS.PLC_SCAN_CRIT_MS ||
+      cpu > INDUSTRIAL_THRESHOLDS.PLC_CPU_CRIT_PCT ||
+      errBus >= INDUSTRIAL_THRESHOLDS.PLC_BUS_ERR_CRIT ||
+      temp > INDUSTRIAL_THRESHOLDS.PLC_TEMP_CRIT_C;
+    const isWarn =
+      !isCrit &&
+      (scan > INDUSTRIAL_THRESHOLDS.PLC_SCAN_WARN_MS ||
+        cpu > INDUSTRIAL_THRESHOLDS.PLC_CPU_WARN_PCT ||
+        errBus >= INDUSTRIAL_THRESHOLDS.PLC_BUS_ERR_WARN ||
+        temp > INDUSTRIAL_THRESHOLDS.PLC_TEMP_WARN_C);
+    const salutePct = Number(
+      Math.max(
+        10.0,
+        Math.min(
+          99.9,
+          100.0 -
+            Math.max(0.0, cpu - 50.0) * 0.7 -
+            Math.max(0.0, scan - 4.0) * 2.2 -
+            errBus * 3.5 -
+            Math.max(0.0, temp - 45.0) * 0.8
+        )
+      ).toFixed(1)
+    );
+    const statoControllo = isCrit
+      ? "CRITICO - Sovraccarico PLC / Errori Bus"
+      : isWarn
+        ? "ATTENZIONE - Latenza / Temp Quadro Elevata"
+        : "OTTIMALE - Rete Controllo Stabile";
+
+    return {
+      calcolo_id: 26,
+      calcolo: "Quantum Time-Series Anomaly - Salute PLC, Bus & Rete OT",
+      sotto_funzione: "PLC/DCS Scan Time, Fieldbus & Cabinet Thermal Health",
+      scan_time_ms: scan,
+      cpu_load_pct: cpu,
+      nodi_bus_attivi: nodi,
+      errori_bus: errBus,
+      temp_quadro_o_igbt_c: temp,
+      indice_salute_ot_pct: salutePct,
+      stato_controllo: statoControllo,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Indice Salute Rete OT",
+      metrica_principale_valore: `${salutePct}%`,
+      metriche_dettagliate: {
+        "Salute Rete OT": `${salutePct}%`,
+        "Scan Time PLC": `${scan} ms`,
+        "Carico CPU": `${cpu}%`,
+        "Errori Bus": `${errBus}`,
+        "Temp Quadro/IGBT": `${temp} °C`,
+        "Nodi Bus Attivi": `${nodi}`
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Diagnosticare switch/cavi PROFINET-EtherCAT, alleggerire task PLC e raffreddare armadio."
+        : isWarn
+          ? "Controllare jitter di scansione ciclica e filtri di ventilazione quadro."
+          : "Architettura PLC/DCS e rete OT stabili.",
+      dati_elaborati: { scan_time_ms: scan, cpu_load_pct: cpu, nodi_bus_attivi: nodi, errori_bus: errBus, temp_quadro_o_igbt_c: temp }
+    };
+  },
+
+  calcolo_27_cross_flow_optimizer(
+    oee_impianto_pct: number = 91.2,
+    cadenza_pezzi_ora: number = 1800.0,
+    scarti_pct: number = 0.45,
+    potenza_erogata_totale_kw: number = 88.5,
+    saturazione_buffer: number = 0.58
+  ) {
+    const oee = Math.min(100.0, Math.max(0.0, finiteOr(oee_impianto_pct, 91.2)));
+    const cadenza = Math.max(0.0, finiteOr(cadenza_pezzi_ora, 1800.0));
+    const scarti = Math.max(0.0, finiteOr(scarti_pct, 0.45));
+    const potKw = Math.max(0.0, finiteOr(potenza_erogata_totale_kw, 88.5));
+    const buf = Math.min(1.0, Math.max(0.0, finiteOr(saturazione_buffer, 0.58)));
+
+    const bias = Math.min(0.95, Math.max(0.08, (oee / 100.0) * 0.5 + buf * 0.4));
+    // Entanglement = true: rispecchia i gate cudaq.x.ctrl in calcolo_27_cross_flow_optimizer.py e isCrossCategory: true
+    const { most_probable, distribution } = sampleQuantumCircuit(4, true, bias, `c27:${oee}:${cadenza}:${scarti}:${potKw}:${buf}`);
+    const isCrit =
+      oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_CRIT_PCT ||
+      scarti > INDUSTRIAL_THRESHOLDS.CROSSFLOW_SCARTI_CRIT_PCT ||
+      buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_CRIT;
+    const isWarn =
+      !isCrit &&
+      (oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_WARN_PCT ||
+        scarti > INDUSTRIAL_THRESHOLDS.CROSSFLOW_SCARTI_WARN_PCT ||
+        buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_WARN);
+    const equilibrioPct = Number(
+      Math.max(10.0, Math.min(99.9, oee * 0.65 + (100.0 - scarti * 8.0) * 0.2 + (1.0 - buf) * 15.0)).toFixed(1)
+    );
+    const statoFlusso = isCrit
+      ? "CRITICO - Sbilanciamento End-to-End Impianto"
+      : isWarn
+        ? "ATTENZIONE - Deriva OEE / Buffer"
+        : "OTTIMALE - Impianto Bilanciato";
+
+    return {
+      calcolo_id: 27,
+      calcolo: "Quantum Cross-Flow Optimizer - Bilanciamento End-to-End Impianto",
+      sotto_funzione: "Multi-Department End-to-End OEE & Flow Balancing",
+      oee_impianto_pct: oee,
+      cadenza_pezzi_ora: cadenza,
+      scarti_pct: scarti,
+      potenza_erogata_totale_kw: potKw,
+      saturazione_buffer: buf,
+      indice_equilibrio_impianto_pct: equilibrioPct,
+      stato_flusso: statoFlusso,
+      stato_qubit: most_probable,
+      stato_qubit_dominante: most_probable,
+      stato_dominante: most_probable,
+      distribuzione_campionata: distribution,
+      metrica_principale_etichetta: "Indice Equilibrio Impianto",
+      metrica_principale_valore: `${equilibrioPct}%`,
+      metriche_dettagliate: {
+        "Equilibrio Impianto": `${equilibrioPct}%`,
+        "OEE Impianto": `${oee}%`,
+        "Cadenza Produzione": `${cadenza} pz/h`,
+        "Scarti Globali": `${scarti}%`,
+        "Saturazione Buffer": `${Math.round(buf * 100)}%`,
+        "Potenza Elettrica": `${potKw} kW`
+      },
+      azione_correttiva_suggerita: isCrit
+        ? "Ribilanciare cadenza tra produzione OEM, magazzino AS/RS e baie spedizione."
+        : isWarn
+          ? "Ridurre accumulo nei buffer inter-reparto e verificare colli di bottiglia."
+          : "Flusso produttivo e logistico bilanciato end-to-end.",
+      dati_elaborati: { oee_impianto_pct: oee, cadenza_pezzi_ora: cadenza, scarti_pct: scarti, potenza_erogata_totale_kw: potKw, saturazione_buffer: buf }
+    };
+  },
+
   // Master execution router by ID
   async executeCalculation(id: number, payload: Record<string, any> = {}) {
     const startTime = performance.now();
     let result: any;
 
     switch (id) {
-      case 1:
+      case 1: {
+        const up = aggregateUpstreamLines(payload.linee_monte);
+        const baseRitardo = finiteOr(payload.minuti_ritardo ?? payload.ritardo_stimato_minuti ?? payload.ritardo, 45);
+        const baseWms = finiteOr(payload.saturazione_wms ?? payload.saturazione_wms_pct ?? payload.saturazione, 88.5);
+        const effRitardo = up ? Math.round(baseRitardo + up.faultCount * 10) : baseRitardo;
+        const effWms = up && payload.saturazione_wms === undefined ? Math.min(100, Number((up.avgBufferSat * 100).toFixed(1))) : baseWms;
         result = this.calcolo_01_qbm(
           finiteOr(payload.camion_attesa ?? payload.camion_in_attesa ?? payload.camion, 12),
-          finiteOr(payload.minuti_ritardo ?? payload.ritardo_stimato_minuti ?? payload.ritardo, 45),
-          finiteOr(payload.saturazione_wms ?? payload.saturazione_wms_pct ?? payload.saturazione, 88.5)
+          effRitardo,
+          effWms
         );
+        if (up) {
+          result.linee_monte_aggregate = up;
+        }
         break;
-      case 2:
+      }
+      case 2: {
+        const up = aggregateUpstreamLines(payload.linee_monte);
+        const baseRitardo = finiteOr(payload.ritardo_stimato_minuti ?? payload.ritardo ?? payload.minuti_ritardo, 75);
+        const effRitardo = up ? Math.round(baseRitardo + up.faultCount * 15) : baseRitardo;
         result = this.calcolo_02_montecarlo(
-          finiteOr(payload.ritardo_stimato_minuti ?? payload.ritardo ?? payload.minuti_ritardo, 75),
+          effRitardo,
           finiteOr(payload.baie_libere ?? payload.baie, 1)
         );
+        if (up) {
+          result.linee_monte_aggregate = up;
+        }
         break;
+      }
       case 3:
         result = this.calcolo_03_integer(
           finiteOr(payload.ore_lavoro_disponibili ?? payload.ore, 8),
@@ -1411,10 +2206,11 @@ export const QuantumEngine = {
         );
         break;
       case 6: {
-        const celle3d = payload.celle_libere_3d ?? payload.celle_libere;
+        const wh = aggregateWarehouses(payload.magazzini_attivi);
+        const celle3d = payload.celle_libere_3d ?? payload.celle_libere ?? (wh ? wh.totalFreeCells : undefined);
         const satDerived = celle3d !== undefined
           ? Math.max(0, 100 - (finiteOr(celle3d, 124) / 2))
-          : finiteOr(payload.saturazione_wms ?? payload.saturazione, 78.5);
+          : (wh ? wh.weightedSatPct : finiteOr(payload.saturazione_wms ?? payload.saturazione, 78.5));
         result = this.calcolo_06_binpacking(
           String(payload.id_pallet ?? payload.pallet ?? "PLT-NOV-88412"),
           String(payload.classe_rotazione ?? payload.rotazione ?? "HIGH"),
@@ -1423,6 +2219,9 @@ export const QuantumEngine = {
           finiteOr(payload.peso_bilancia_kg ?? payload.peso_kg, 875.4),
           booleanOr(payload.sagoma_fuori_asse, false)
         );
+        if (wh) {
+          result.magazzini_aggregati = wh;
+        }
         break;
       }
       case 7: {
@@ -1459,14 +2258,19 @@ export const QuantumEngine = {
         break;
       }
       case 9: {
+        const fl = aggregateFleets(payload.flotte_eterogenee);
+        const wh = aggregateWarehouses(payload.magazzini_attivi);
         const ordCount = finiteOr(
           payload.ordini_in_coda ?? payload.ordini ?? payload.numero_ordini,
           Array.isArray(payload.lista_ordini_camion) ? payload.lista_ordini_camion.length : 24
         );
-        result = this.calcolo_09_qgnn(
-          ordCount,
-          finiteOr(payload.coefficiente_traffico ?? payload.densita_affiliazioni_grafo, 0.45)
-        );
+        const baseCoeff = finiteOr(payload.coefficiente_traffico ?? payload.densita_affiliazioni_grafo, 0.45);
+        const effCoeff = payload.coefficiente_traffico === undefined && (fl || wh)
+          ? Math.min(0.99, Number((baseCoeff + (fl ? fl.totalCriticalNodes * 0.08 : 0) + (wh ? Math.max(0, (wh.weightedSatPct - 70) / 100) : 0)).toFixed(2)))
+          : baseCoeff;
+        result = this.calcolo_09_qgnn(ordCount, effCoeff);
+        if (fl) result.flotte_aggregate = fl;
+        if (wh) result.magazzini_aggregati = wh;
         break;
       }
       case 10: {
@@ -1494,29 +2298,48 @@ export const QuantumEngine = {
           String(payload.vettore_logistico ?? "FERCAM-LOGISTICS-IT")
         );
         break;
-      case 12:
+      case 12: {
+        const up = aggregateUpstreamLines(payload.linee_monte);
+        const derivedPalletPronti = up && up.totalCadenzaOra > 0 && payload.pallet_pronti_linea === undefined
+          ? Math.max(1, Math.round(up.totalCadenzaOra))
+          : finiteOr(payload.pallet_pronti_linea, 24);
         result = this.calcolo_12_gametheory(
           finiteOr(payload.camion_in_coda ?? payload.camion_in_piazzale, 8),
           finiteOr(payload.baie_disponibili ?? payload.baie_outbound, 2),
           finiteOr(payload.costo_orario_attesa_eur, 65.0),
-          finiteOr(payload.pallet_pronti_linea, 24)
+          derivedPalletPronti
         );
+        if (up) result.linee_monte_aggregate = up;
         break;
-      case 13:
+      }
+      case 13: {
+        const up = aggregateUpstreamLines(payload.linee_monte);
+        const baseSat = finiteOr(payload.saturazione_buffer ?? payload.codice_saturazione_buffer, 0.75);
+        const effSat = up && payload.saturazione_buffer === undefined && payload.codice_saturazione_buffer === undefined
+          ? Math.min(1.0, Number(Math.max(baseSat, up.avgBufferSat).toFixed(2)))
+          : baseSat;
         result = this.calcolo_13_kmeans(
           finiteOr(payload.camion_attesa ?? payload.camion_in_attesa, 14),
-          finiteOr(payload.saturazione_buffer ?? payload.codice_saturazione_buffer, 0.75)
+          effSat
         );
+        if (up) result.linee_monte_aggregate = up;
         break;
+      }
       case 14: {
         const vib = payload.vibrazione_cuscinetti_g ?? payload.vibrazione_g ?? payload.accelerazione_g ??
           (Array.isArray(payload.vettore_accelerometro) && payload.vettore_accelerometro.length > 0
             ? Math.max(...payload.vettore_accelerometro.map((v: any) => finiteOr(v, 0.36)))
             : 0.36);
+        const rpmMeta = inferMachineNominalRpm(payload);
         result = this.calcolo_14_qft(
           finiteOr(payload.rpm_tavola_bema ?? payload.giri_minuto ?? payload.giri_minuto_rpm ?? payload.rpm, 48.5),
           finiteOr(vib, 0.36),
-          finiteOr(payload.pre_stiro_pct ?? payload.rapporto_prestiro_pct, 250.0)
+          finiteOr(payload.pre_stiro_pct ?? payload.rapporto_prestiro_pct, 250.0),
+          {
+            rpm_nominale: rpmMeta.nominalRpm,
+            machineClass: rpmMeta.machineClass,
+            isHighSpeed: rpmMeta.isHighSpeed,
+          }
         );
         break;
       }
@@ -1529,22 +2352,25 @@ export const QuantumEngine = {
         );
         break;
       case 16: {
+        const fl = aggregateFleets(payload.flotte_eterogenee);
+        const wh = aggregateWarehouses(payload.magazzini_attivi);
         const coordsObj = payload.coordinate_agv_attivi && typeof payload.coordinate_agv_attivi === "object"
           ? payload.coordinate_agv_attivi
           : null;
         const coordVals = coordsObj ? Object.values(coordsObj).map(String) : [];
         const hasCollision = coordVals.length > 1 && new Set(coordVals).size < coordVals.length;
         const conflittoEffettivo = payload.conflitto_rilevato !== undefined
-          ? booleanOr(payload.conflitto_rilevato, hasCollision)
-          : hasCollision;
+          ? booleanOr(payload.conflitto_rilevato, hasCollision || Boolean(fl?.hasConflict))
+          : (hasCollision || Boolean(fl?.hasConflict));
         const nodiFromMap = Array.isArray(payload.mappa_ingorghi_nodi) ? payload.mappa_ingorghi_nodi.length : 0;
         const navCount = finiteOr(
           payload.navette_attive ?? payload.navette_in_missione ?? payload.numero_agv_attivi,
-          coordsObj ? Object.keys(coordsObj).length : 3
+          fl ? fl.totalVehicles : (coordsObj ? Object.keys(coordsObj).length : 3)
         );
+        const sharedIntersections = finiteOr(payload.incroci_condivisi ?? payload.shared_intersections, 0);
         const nodiCrit = finiteOr(
           payload.nodi_critici ?? payload.nodi_critici_congestione ?? payload.incroci_congestionati,
-          nodiFromMap + (conflittoEffettivo ? 1 : 0)
+          nodiFromMap + (fl ? fl.totalCriticalNodes : 0) + sharedIntersections + (conflittoEffettivo ? 1 : 0)
         );
         result = this.calcolo_16_qrl_routing(
           navCount,
@@ -1552,23 +2378,90 @@ export const QuantumEngine = {
           conflittoEffettivo,
           payload.distanza_laser_ostacolo_mm !== undefined ? finiteOr(payload.distanza_laser_ostacolo_mm, 4200) : undefined
         );
+        if (fl) result.flotte_aggregate = fl;
+        if (wh) result.magazzini_aggregati = wh;
         break;
       }
       case 17: {
-        // Estrai valori reali dalla mappa telemetria_batterie_agv se presente e non sovrascritta manualmente
-        const batObj = payload.telemetria_batterie_agv && typeof payload.telemetria_batterie_agv === "object"
-          ? Object.values(payload.telemetria_batterie_agv) as any[]
-          : [];
-        const validBats = batObj.filter(b => b && typeof b === "object" && b.SoC !== undefined);
+        // Estrai valori reali dalla mappa/array telemetria_batterie_agv normalizzando per chimica batteria
+        const rawBats = payload.telemetria_batterie_agv;
+        const batObj = Array.isArray(rawBats)
+          ? rawBats
+          : (rawBats && typeof rawBats === "object" ? Object.values(rawBats) as any[] : []);
+        const validBats = batObj.filter(b => b && typeof b === "object" && (b.SoC !== undefined || b.soc !== undefined));
         const avgSoc = validBats.length > 0
-          ? Number((validBats.reduce((acc, b) => acc + finiteOr(b.SoC, 65), 0) / validBats.length).toFixed(1))
+          ? Number((validBats.reduce((acc, b) => acc + finiteOr(b.SoC ?? b.soc, 65), 0) / validBats.length).toFixed(1))
           : 64.5;
         const minSoc = validBats.length > 0
-          ? Math.min(...validBats.map(b => finiteOr(b.SoC, 65)))
+          ? Math.min(...validBats.map(b => finiteOr(b.SoC ?? b.soc, 65)))
           : undefined;
         const maxTemp = validBats.length > 0
-          ? Math.max(...validBats.map(b => finiteOr(b.Temp, 34)))
+          ? Math.max(...validBats.map(b => finiteOr(b.Temp ?? b.temp ?? b.temperatura, 34)))
           : 34.2;
+
+        const detectedChems = new Set<BatteryChem>();
+        for (const b of validBats) {
+          const ch = normalizeBatteryChem(b.chimica ?? b.chimicaBatteria ?? b.chemistry);
+          if (ch) detectedChems.add(ch);
+        }
+        const topChem = normalizeBatteryChem(payload.chimica_batteria ?? payload.chimica);
+        if (topChem) detectedChems.add(topChem);
+        const chemArray = Array.from(detectedChems);
+
+        // Compute chemistry-aware limits: most permissive for pure SUPERCAP/LiFePO4, strict for PIOMBO/NMC
+        let chemOpts: {
+          chimiche_rilevate?: BatteryChem[];
+          socCritThreshold?: number;
+          socWarnThreshold?: number;
+          tempWarnThreshold?: number;
+          tempCritThreshold?: number;
+          veicoli_valutati?: number;
+        } | undefined = undefined;
+        if (chemArray.length > 0) {
+          let critVehicleChem: BatteryChem | undefined;
+          let warnVehicleChem: BatteryChem | undefined;
+          for (const b of validBats) {
+            const c = normalizeBatteryChem(b.chimica ?? b.chimicaBatteria ?? b.chemistry) || topChem || 'NMC';
+            const lim = BATTERY_CHEM_LIMITS[c];
+            const s = finiteOr(b.SoC ?? b.soc, 65);
+            const t = finiteOr(b.Temp ?? b.temp ?? b.temperatura, 34);
+            if (!critVehicleChem && (s < lim.socCrit || t > lim.tempCrit)) {
+              critVehicleChem = c;
+            }
+            if (!warnVehicleChem && (s < lim.socWarn || t > lim.tempWarn)) {
+              warnVehicleChem = c;
+            }
+          }
+          const refChem: BatteryChem = critVehicleChem || warnVehicleChem || (chemArray.length === 1 ? chemArray[0] : 'NMC');
+          const critLim = critVehicleChem
+            ? BATTERY_CHEM_LIMITS[critVehicleChem].socCrit
+            : chemArray.length === 1
+              ? BATTERY_CHEM_LIMITS[chemArray[0]].socCrit
+              : Math.min(...chemArray.map(c => BATTERY_CHEM_LIMITS[c].socCrit));
+          const warnLim = warnVehicleChem
+            ? BATTERY_CHEM_LIMITS[warnVehicleChem].socWarn
+            : chemArray.length === 1
+              ? BATTERY_CHEM_LIMITS[chemArray[0]].socWarn
+              : Math.min(...chemArray.map(c => BATTERY_CHEM_LIMITS[c].socWarn));
+          const tempWarnLim = critVehicleChem
+            ? BATTERY_CHEM_LIMITS[critVehicleChem].tempWarn
+            : warnVehicleChem
+              ? BATTERY_CHEM_LIMITS[warnVehicleChem].tempWarn
+              : chemArray.length === 1
+                ? BATTERY_CHEM_LIMITS[chemArray[0]].tempWarn
+                : Math.max(...chemArray.map(c => BATTERY_CHEM_LIMITS[c].tempWarn));
+          const tempCritLim = critVehicleChem
+            ? BATTERY_CHEM_LIMITS[critVehicleChem].tempCrit
+            : BATTERY_CHEM_LIMITS[refChem].tempCrit;
+          chemOpts = {
+            chimiche_rilevate: chemArray,
+            socCritThreshold: critLim,
+            socWarnThreshold: warnLim,
+            tempWarnThreshold: tempWarnLim,
+            tempCritThreshold: tempCritLim,
+            veicoli_valutati: validBats.length || undefined,
+          };
+        }
 
         const effectiveSoc = payload.soc_medio_flotta_pct !== undefined ? finiteOr(payload.soc_medio_flotta_pct, avgSoc) : avgSoc;
         const effectiveTemp = (payload.temperatura_batterie_c ?? payload.temperatura_media_c) !== undefined
@@ -1579,24 +2472,30 @@ export const QuantumEngine = {
           finiteOr(payload.missioni_urgenti ?? payload.missioni_pendenti, Array.isArray(payload.elenco_missioni_urgenti) ? payload.elenco_missioni_urgenti.length : 8),
           effectiveSoc,
           effectiveTemp,
-          payload.soc_medio_flotta_pct !== undefined ? effectiveSoc : minSoc
+          payload.soc_medio_flotta_pct !== undefined ? effectiveSoc : minSoc,
+          chemOpts
         );
         break;
       }
       case 18: {
         const coppiaVal = Array.isArray(payload.coppia_motori_nm) && payload.coppia_motori_nm.length > 0
           ? Math.max(...payload.coppia_motori_nm.map((v: any) => finiteOr(v, 185)))
-          : finiteOr(payload.coppia_motori_nm, 185.0);
+          : finiteOr(payload.coppia_motori_nm ?? payload.coppia_rilevata, 185.0);
         const corrVal = payload.corrente_joint_ampere !== undefined && payload.corrente_joint_ampere !== ''
           ? finiteOr(payload.corrente_joint_ampere, 14.2)
           : (Array.isArray(payload.corrente_joint_a) && payload.corrente_joint_a.length > 0
             ? Math.max(...payload.corrente_joint_a.map((v: any) => finiteOr(v, 14.2)))
             : 14.2);
+        const robotMeta = inferRobotNominalTorqueNm(payload);
         result = this.calcolo_18_vqe_robot(
           coppiaVal,
           finiteOr(payload.pressione_vuoto_bar, -0.78),
           corrVal,
-          finiteOr(payload.forza_pinze_n, 480.0)
+          finiteOr(payload.forza_pinze_n, 480.0),
+          {
+            coppia_nominale_nm: robotMeta.nominalNm,
+            robotClass: robotMeta.robotClass,
+          }
         );
         break;
       }
@@ -1604,7 +2503,8 @@ export const QuantumEngine = {
         result = this.calcolo_19_charging_knapsack(
           finiteOr(payload.potenza_erogata_totale_kw, 87.5),
           finiteOr(payload.temp_piastre_c, 42.5),
-          finiteOr(payload.livello_supercondensatori_pct, 68.0)
+          finiteOr(payload.livello_supercondensatori_pct, 68.0),
+          finiteOr(payload.potenza_contrattuale_kw, INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW)
         );
         break;
       case 20:
@@ -1623,8 +2523,74 @@ export const QuantumEngine = {
           finiteOr(payload.temp_testina_termica_c, 54.2)
         );
         break;
+      case 22:
+        result = this.calcolo_22_smarttrack_qoc(
+          finiteOr(payload.mover_attivi, 24),
+          finiteOr(payload.velocita_mover_ms, 4.0),
+          finiteOr(payload.temp_statore_c, 44.8),
+          finiteOr(payload.errore_inseguimento_um, 12.0),
+          finiteOr(payload.gap_levitazione_mm, 2.5),
+          finiteOr(payload.accelerazione_mover_ms2, 28.5)
+        );
+        break;
+      case 23:
+        result = this.calcolo_23_oem_process_qaoa(
+          finiteOr(payload.mandrino_rpm, 12000.0),
+          finiteOr(payload.pressione_pressa_bar, 240.0),
+          finiteOr(payload.temperatura_processo_c, 58.2),
+          finiteOr(payload.scostamento_contorno_um, 2.1),
+          finiteOr(payload.scarti_pct, 0.15)
+        );
+        break;
+      case 24:
+        result = this.calcolo_24_fluids_harmonic(
+          finiteOr(payload.pressione_linea_bar, 6.1),
+          finiteOr(payload.portata_fluido_l_h, 18500.0),
+          finiteOr(payload.temperatura_fluido_c, 18.5),
+          finiteOr(payload.perdita_aria_nl_min, 3.4),
+          finiteOr(payload.vibrazione_pompa_g, 0.28)
+        );
+        break;
+      case 25:
+        result = this.calcolo_25_instrumentation_estimation(
+          finiteOr(payload.portata_massica_kg_h, 8950.0),
+          finiteOr(payload.livello_serbatoio_pct, 74.2),
+          finiteOr(payload.pressione_processo_bar, 3.15),
+          finiteOr(payload.ph_valore, 6.85),
+          finiteOr(payload.conducibilita_ms_cm, 1.42)
+        );
+        break;
+      case 26:
+        result = this.calcolo_26_plc_anomaly(
+          finiteOr(payload.scan_time_ms, 1.8),
+          finiteOr(payload.cpu_load_pct, 42.0),
+          finiteOr(payload.nodi_bus_attivi, 64),
+          finiteOr(payload.errori_bus, 0),
+          finiteOr(payload.temp_quadro_o_igbt_c, 41.2)
+        );
+        break;
+      case 27: {
+        const up = aggregateUpstreamLines(payload.linee_monte);
+        const effCadenza = payload.cadenza_pezzi_ora !== undefined
+          ? finiteOr(payload.cadenza_pezzi_ora, 1800.0)
+          : (up ? up.totalCadenzaOra || 1800.0 : 1800.0);
+        const effBuf = payload.saturazione_buffer !== undefined
+          ? finiteOr(payload.saturazione_buffer, 0.58)
+          : (up ? up.avgBufferSat : 0.58);
+        result = this.calcolo_27_cross_flow_optimizer(
+          finiteOr(payload.oee_impianto_pct, 91.2),
+          effCadenza,
+          finiteOr(payload.scarti_pct, 0.45),
+          finiteOr(payload.potenza_erogata_totale_kw, 88.5),
+          effBuf
+        );
+        if (up) {
+          (result as any).linee_monte_aggregate = up;
+        }
+        break;
+      }
       default:
-        throw new Error(`Calcolo ID ${id} non riconosciuto. Range valido 1-21.`);
+        throw new Error(`Calcolo ID ${id} non riconosciuto. Range valido 1-27.`);
     }
 
     const executionTimeMs = Math.round(performance.now() - startTime) + 12;

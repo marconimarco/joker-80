@@ -606,6 +606,11 @@ export const AuthStorage = {
   saveTenants: (tenants: FactoryTenant[]) => {
     try {
       localStorage.setItem(STORAGE_KEY_TENANTS, JSON.stringify(tenants));
+      if (typeof window !== 'undefined' && typeof fetch === 'function') {
+        import('./cloudSqlSyncService')
+          .then(m => m.syncPlantsRegistryToServer(tenants))
+          .catch(() => {});
+      }
     } catch (e) {
       console.error(e);
     }

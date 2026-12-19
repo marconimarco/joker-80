@@ -325,7 +325,7 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
                     )}
                   </div>
                   <p className="text-[10px] sm:text-[11px] font-mono text-slate-400 leading-tight">
-                    Telemetria live, semafori di linea e catalogo 21 calcoli di fabbrica
+                    Telemetria live, semafori di linea e catalogo 27 calcoli di fabbrica
                   </p>
                   <div className="mt-2 flex items-center gap-1">
                     <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
@@ -549,7 +549,7 @@ export const PreAccessGate: React.FC<Props> = ({ onUnlock, onLoginWithUser }) =>
               <Cpu className="w-3 h-3 text-cyan-500" />
               SM.I.LE80 Quantum Middleware
             </span>
-            <span>mTLS 1.3 • 21 Algoritmi CUDA-Q</span>
+            <span>mTLS 1.3 • 27 Algoritmi CUDA-Q</span>
           </div>
         </div>
       </div>

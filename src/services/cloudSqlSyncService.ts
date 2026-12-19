@@ -152,7 +152,8 @@ export async function syncPlantOverrideToSql(
   stabilimentoId: string,
   sourceLabel: string,
   fileNames: string[],
-  inputsMap: Record<string, any>
+  inputsMap: Record<string, any>,
+  machineOverrides?: Record<string, any>
 ): Promise<void> {
   const headers = await getAuthHeaders();
   if (!headers || !auth.currentUser) return;
@@ -162,10 +163,14 @@ export async function syncPlantOverrideToSql(
     .slice(0, 10)
     .map(f => clampString(f, 'telemetry.csv', 120));
 
+  const cleanMachineOverrides =
+    machineOverrides && typeof machineOverrides === 'object' ? machineOverrides : undefined;
+
   const payload = {
     sourceLabel: clampString(sourceLabel, 'CSV Impianto', 80),
     fileNames: boundedFiles,
     inputsMap: inputsMap && typeof inputsMap === 'object' ? inputsMap : {},
+    ...(cleanMachineOverrides ? { machineOverrides: cleanMachineOverrides } : {}),
   };
 
   const sigKey = `${auth.currentUser.uid}_${cleanPlant}`;
@@ -174,6 +179,7 @@ export async function syncPlantOverrideToSql(
     fileNames: payload.fileNames,
     paramCount: clampNum(Object.keys(payload.inputsMap).length, 0, 0, 500),
     inputsMap: payload.inputsMap,
+    machineOverrides: cleanMachineOverrides ?? null,
   });
   if (lastSyncedOverrideSignatureByPlant.get(sigKey) === signature) {
     return;
@@ -195,6 +201,7 @@ export async function syncPlantOverrideToSql(
 
 export async function fetchPlantOverrideFromSql(stabilimentoId: string): Promise<{
   inputsMap: Record<string, any>;
+  machineOverrides?: Record<string, any>;
   fileNames: string[];
   sourceLabel: string;
 } | null> {
@@ -215,6 +222,7 @@ export async function fetchPlantOverrideFromSql(stabilimentoId: string): Promise
 
     return {
       inputsMap: ov.inputsMap,
+      machineOverrides: ov.machineOverrides && typeof ov.machineOverrides === 'object' ? ov.machineOverrides : undefined,
       fileNames: Array.isArray(ov.fileNames) ? ov.fileNames.map(String) : [],
       sourceLabel: typeof ov.sourceLabel === 'string' ? ov.sourceLabel : 'Archivio Centrale',
     };
@@ -294,3 +302,41 @@ export async function compactOldTelemetryInSql(
     return { removedCount: 0, createdCount: 0 };
   }
 }
+
+let lastSyncedPlantsSignature = '';
+
+export async function syncPlantsRegistryToServer(tenants: Array<Record<string, any>>): Promise<void> {
+  if (!Array.isArray(tenants) || tenants.length === 0) return;
+
+  const compactPlants = tenants
+    .filter(t => t && (t.id || t.nome))
+    .map(t => ({
+      id: sanitizePlantId(t.id || t.nome),
+      nome: clampString(t.nome, 'Stabilimento JOKER 80', 160),
+      azienda: clampString(t.azienda, 'Azienda Industriale', 120),
+      numeroStabilimento: Math.max(1, Math.floor(finiteOr(t.numeroStabilimento, 1))),
+      sito: t.sito ? clampString(t.sito, '', 160) : null,
+      endpoint: t.endpoint ? clampString(t.endpoint, '', 240) : null,
+      plcIp: t.plcIp ? clampString(t.plcIp, '', 80) : null,
+      topologyJson: t.plantTopology && typeof t.plantTopology === 'object' ? t.plantTopology : null,
+    }));
+
+  if (compactPlants.length === 0) return;
+
+  const signature = JSON.stringify(compactPlants);
+  if (signature === lastSyncedPlantsSignature) return;
+
+  try {
+    const res = await fetch('/api/plants/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ plants: compactPlants }),
+    });
+    if (res.ok) {
+      lastSyncedPlantsSignature = signature;
+    }
+  } catch {
+    // Non-blocking registry sync
+  }
+}
+

@@ -49,6 +49,8 @@ import {
   buildDockerComposeContent,
   buildLinuxInstallContent,
   buildMacInstallContent,
+  buildPlantMachinesManifest,
+  buildPlantMachinesManifestJson,
   buildPythonDaemonSource,
   buildWindowsBatContent,
 } from '../utils/daemonScriptBuilder';
@@ -588,15 +590,20 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
     [policy, effectiveSummaryMinutes, antiNoiseInput]
   );
 
+  const plantManifest = useMemo(() => buildPlantMachinesManifest(activeTenant), [activeTenant]);
+  const plantManifestJson = useMemo(() => buildPlantMachinesManifestJson(activeTenant), [activeTenant]);
+
   const bundleParams = useMemo(
     () => ({
       serverOrigin,
       gatewayKey: activeGatewayKey,
       plantId: activeTenant.id,
       plantName: activeTenant.nome,
+      azienda: activeTenant.azienda,
       policy: effectivePolicyForScripts,
+      manifestJson: plantManifestJson,
     }),
-    [serverOrigin, activeGatewayKey, activeTenant.id, activeTenant.nome, effectivePolicyForScripts]
+    [serverOrigin, activeGatewayKey, activeTenant.id, activeTenant.nome, activeTenant.azienda, effectivePolicyForScripts, plantManifestJson]
   );
 
   const pythonDaemonContent = useMemo(() => buildPythonDaemonSource(bundleParams), [bundleParams]);
@@ -1644,6 +1651,28 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   <Download className="w-4 h-4 shrink-0" />
                 </button>
               </div>
+            </div>
+
+            {/* Manifest Macchine Impianto (opzionale / sincronizzato automaticamente) */}
+            <div className="p-3.5 rounded-xl bg-slate-900/70 border border-indigo-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-mono font-bold text-indigo-300 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-indigo-400" />
+                  <span>Manifest Macchinari Impianto ({plantManifest.machines.length} nodi G1–G4 / E80)</span>
+                </div>
+                <p className="text-[11px] font-sans text-slate-400">
+                  Mappa ogni macchina registrata al proprio <code className="text-indigo-200">encyclopedia_id</code> e ai 10 Template CSV Universali (già incorporato nello script e sincronizzabile online).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isOperator}
+                onClick={() => downloadAsBlob(plantManifestJson, `plant_machines_manifest_${safeTenantFileId}.json`, 'application/json;charset=utf-8')}
+                className="px-3.5 py-2 rounded-lg bg-indigo-600/25 hover:bg-indigo-600/45 border border-indigo-500/40 text-indigo-200 font-mono text-xs font-bold flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5 text-indigo-300" />
+                <span>Scarica plant_machines_manifest.json</span>
+              </button>
             </div>
 
             <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800">

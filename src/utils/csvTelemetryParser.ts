@@ -5,11 +5,27 @@
  * - Formato Verticale: Tabella Parametro / Valore (OPC-UA / Export diretto)
  */
 import { parseFlexibleInput } from './inputParser';
+import {
+  UNIVERSAL_CSV_TEMPLATES,
+  UNIVERSAL_CSV_TEMPLATE_LIST,
+  UniversalCsvTemplateCode,
+  UniversalStreamType,
+  resolveUniversalTemplateCode,
+} from '../data/universalCsvTemplates';
+import {
+  ALL_OEM_NATIVE_ALIAS_MAP,
+  detectOemPresetFromHeaders,
+  resolveOemCsvPresetForMachine,
+} from '../data/oemCsvPresets';
 
 export interface PlantMachineRef {
   id: string;
   nome: string;
   categoria: string;
+  encyclopediaId?: string;
+  templateCsv?: string;
+  manufacturer?: string;
+  tipo?: string;
 }
 
 export interface CsvTargetParameterOption {
@@ -54,7 +70,22 @@ export const CANONICAL_CSV_TARGETS: CsvTargetParameterOption[] = [
   { key: 'umidita_legno_pct', label: 'Umidità legno pallet (Woodpecker)', unit: '%', calcs: 'Calcolo #20' },
   { key: 'forza_deformazione_pattini_n', label: 'Forza deformazione pattini legno', unit: 'N', calcs: 'Calcolo #20' },
   { key: 'contrasto_ottico_pct', label: 'Contrasto ottico etichetta', unit: '%', calcs: 'Calcolo #21' },
-  { key: 'temp_testina_termica_c', label: 'Temperatura testina termica Raptor', unit: '°C', calcs: 'Calcolo #21' }
+  { key: 'temp_testina_termica_c', label: 'Temperatura testina termica Raptor', unit: '°C', calcs: 'Calcolo #21' },
+  { key: 'errore_inseguimento_um', label: 'Errore inseguimento mover Smart Track', unit: 'µm', calcs: 'Calcolo #22' },
+  { key: 'temp_statore_c', label: 'Temperatura statore Smart Track', unit: '°C', calcs: 'Calcolo #22' },
+  { key: 'gap_levitazione_mm', label: 'Gap levitazione magnetica mover', unit: 'mm', calcs: 'Calcolo #22' },
+  { key: 'scostamento_contorno_um', label: 'Scostamento contorno / lavorazione OEM', unit: 'µm', calcs: 'Calcolo #23' },
+  { key: 'scarti_pct', label: 'Percentuale scarti processo / impianto', unit: '%', calcs: 'Calcoli #23, #27' },
+  { key: 'pressione_linea_bar', label: 'Pressione linea fluidi / aria', unit: 'bar', calcs: 'Calcolo #24' },
+  { key: 'perdita_aria_nl_min', label: 'Perdita aria compressa', unit: 'Nl/min', calcs: 'Calcolo #24' },
+  { key: 'vibrazione_pompa_g', label: 'Vibrazione gruppo pompa', unit: 'g', calcs: 'Calcolo #24' },
+  { key: 'portata_massica_kg_h', label: 'Portata massica Coriolis', unit: 'kg/h', calcs: 'Calcolo #25' },
+  { key: 'livello_serbatoio_pct', label: 'Livello serbatoio radar', unit: '%', calcs: 'Calcolo #25' },
+  { key: 'ph_valore', label: 'Valore pH linea / processo', unit: 'pH', calcs: 'Calcolo #25' },
+  { key: 'scan_time_ms', label: 'Tempo ciclo scansione PLC', unit: 'ms', calcs: 'Calcolo #26' },
+  { key: 'cpu_load_pct', label: 'Carico CPU controllore PLC/IPC', unit: '%', calcs: 'Calcolo #26' },
+  { key: 'errori_bus', label: 'Errori frame fieldbus OT', unit: 'errori', calcs: 'Calcolo #26' },
+  { key: 'oee_impianto_pct', label: 'OEE globale stabilimento', unit: '%', calcs: 'Calcolo #27' }
 ];
 
 export type ColumnMatchConfidence = 'exact' | 'inferred' | 'manual' | 'metadata' | 'unmapped';
@@ -67,6 +98,15 @@ export interface CsvColumnAnalysis {
   note: string;
 }
 
+export interface MachineExtractedTelemetry {
+  machineInstanceId: string;
+  encyclopediaId?: string;
+  templateCode: UniversalCsvTemplateCode;
+  operationalState?: string;
+  alarmCode?: string;
+  metrics: Record<string, any>;
+}
+
 export interface ParsedPlantCsvResult {
   columns: string[];
   rows: Array<Record<string, string>>;
@@ -75,6 +115,11 @@ export interface ParsedPlantCsvResult {
   isHighSpeed: boolean;
   detectedFormat: 'multi_node' | 'single_machine' | 'vertical_kv';
   columnAnalysis: CsvColumnAnalysis[];
+  detectedUniversalTemplate: UniversalCsvTemplateCode;
+  streamType: UniversalStreamType;
+  extractedByMachine: Record<string, MachineExtractedTelemetry>;
+  detectedOemPresetId?: string;
+  detectedOemPresetLabel?: string;
 }
 
 const KNOWN_CANONICAL_SET = new Set<string>([
@@ -94,17 +139,25 @@ const KNOWN_CANONICAL_SET = new Set<string>([
 
 const METADATA_COLUMN_HINTS = new Set<string>([
   'timestamp',
+  'timestamp_iso',
   'timestamp_ms',
   'data',
   'ora',
   'datetime',
   'macchina_o_nodo',
   'macchina',
+  'machine_instance_id',
+  'encyclopedia_id',
+  'template_code',
   'nodo',
   'asset',
   'device',
   'linea',
   'stato_operativo',
+  'operational_state',
+  'alarm_code',
+  'alarm_severity',
+  'alarm_description',
   'evento_o_allarme',
   'evento',
   'allarme',
@@ -115,7 +168,51 @@ const METADATA_COLUMN_HINTS = new Set<string>([
   'vibrazioni_rms_mms',
   'frequenza_hz',
   'corrente_inverter_a',
-  'pressione_bar'
+  'pressione_bar',
+  // OEM native headers (WinCC, FactoryTalk, VDA 5050, PackML, FANUC, ABB/KUKA, UR, Cognex)
+  'msgnr',
+  'timestring',
+  'dateandtime',
+  'validity',
+  'time_ms',
+  'millitm',
+  'marker',
+  'serialnumber',
+  'deviceid',
+  'cameraid',
+  'robotid',
+  'controllername',
+  'machineid',
+  'tag_strumento',
+  'manufacturer',
+  'orderid',
+  'lastnodeid',
+  'driving',
+  'errortype',
+  'errorlevel',
+  'errordescription',
+  'eventcode',
+  'eventmessage',
+  'alarmcode',
+  'alarmtext',
+  'alarmdescription',
+  'alarmmessage',
+  'programname',
+  'safety_status',
+  'robot_mode',
+  'packmlstate',
+  'opstate',
+  'result',
+  'status',
+  'class',
+  'state',
+  'text1',
+  'actual_q_0',
+  'actual_q_1',
+  'actual_q_2',
+  'actual_q_3',
+  'actual_q_4',
+  'actual_q_5'
 ]);
 
 /**
@@ -158,33 +255,76 @@ function classifyMachineRole(nodeName: string): 'BEMA' | 'LGV' | 'BAIA' | 'WMS' 
   return 'ALTRO';
 }
 
-function matchesExistingPlantMachine(nodeName: string, plantMachines: PlantMachineRef[]): boolean {
-  const lowerNode = nodeName.toLowerCase().trim();
-  if (!lowerNode) return false;
+function findMatchingPlantMachine(
+  nodeName: string,
+  plantMachines: PlantMachineRef[],
+  encyclopediaIdHint?: string,
+  machineInstanceIdHint?: string
+): PlantMachineRef | undefined {
+  const lowerNode = String(nodeName || '').toLowerCase().trim();
+  const lowerEnc = String(encyclopediaIdHint || '').toLowerCase().trim();
+  const lowerInst = String(machineInstanceIdHint || '').toLowerCase().trim();
 
-  const directMatch = plantMachines.some(
-    m =>
-      m.nome.toLowerCase().includes(lowerNode) ||
-      m.id.toLowerCase().includes(lowerNode) ||
-      lowerNode.includes(m.nome.toLowerCase()) ||
-      lowerNode.includes(m.id.toLowerCase())
-  );
-  if (directMatch) return true;
+  if (lowerEnc) {
+    const byEnc = plantMachines.find(
+      m => m.encyclopediaId && m.encyclopediaId.toLowerCase() === lowerEnc
+    );
+    if (byEnc) return byEnc;
+  }
 
-  const role = classifyMachineRole(lowerNode);
-  if (role === 'ALTRO') return false;
+  if (lowerInst) {
+    const byInst = plantMachines.find(m => m.id.toLowerCase() === lowerInst);
+    if (byInst) return byInst;
+  }
 
-  return plantMachines.some(m => {
-    const mName = `${m.nome} ${m.id} ${m.categoria}`.toLowerCase();
-    if (role === 'BEMA') return mName.includes('bema') || mName.includes('silkworm') || mName.includes('fasciat');
-    if (role === 'LGV') return mName.includes('agv') || mName.includes('lgv') || mName.includes('navett');
-    if (role === 'BAIA') return mName.includes('baia') || mName.includes('inbound') || mName.includes('outbound');
-    if (role === 'WMS') return mName.includes('smartstore') || mName.includes('wms');
-    if (role === 'WOODPECKER') return mName.includes('woodpecker');
-    if (role === 'RAPTOR') return mName.includes('raptor');
-    if (role === 'ROBOT') return mName.includes('robot') || mName.includes('pallettiz');
-    return false;
-  });
+  if (!lowerNode && !lowerEnc) return undefined;
+
+  if (lowerNode) {
+    const exactIdOrEnc = plantMachines.find(
+      m =>
+        m.id.toLowerCase() === lowerNode ||
+        (m.encyclopediaId && m.encyclopediaId.toLowerCase() === lowerNode) ||
+        m.nome.toLowerCase() === lowerNode
+    );
+    if (exactIdOrEnc) return exactIdOrEnc;
+
+    const directMatch = plantMachines.find(
+      m =>
+        m.nome.toLowerCase().includes(lowerNode) ||
+        m.id.toLowerCase().includes(lowerNode) ||
+        lowerNode.includes(m.nome.toLowerCase()) ||
+        lowerNode.includes(m.id.toLowerCase()) ||
+        (m.encyclopediaId && lowerNode.includes(m.encyclopediaId.toLowerCase()))
+    );
+    if (directMatch) return directMatch;
+
+    const role = classifyMachineRole(lowerNode);
+    if (role !== 'ALTRO') {
+      const byRole = plantMachines.find(m => {
+        const mName = `${m.nome} ${m.id} ${m.categoria} ${m.encyclopediaId || ''}`.toLowerCase();
+        if (role === 'BEMA') return mName.includes('bema') || mName.includes('silkworm') || mName.includes('fasciat');
+        if (role === 'LGV') return mName.includes('agv') || mName.includes('lgv') || mName.includes('navett');
+        if (role === 'BAIA') return mName.includes('baia') || mName.includes('inbound') || mName.includes('outbound');
+        if (role === 'WMS') return mName.includes('smartstore') || mName.includes('wms') || mName.includes('-asr-');
+        if (role === 'WOODPECKER') return mName.includes('woodpecker') || mName.includes('-isp-');
+        if (role === 'RAPTOR') return mName.includes('raptor') || mName.includes('-eti-');
+        if (role === 'ROBOT') return mName.includes('robot') || mName.includes('pallettiz') || mName.includes('-pal-');
+        return false;
+      });
+      if (byRole) return byRole;
+    }
+  }
+
+  return undefined;
+}
+
+function matchesExistingPlantMachine(
+  nodeName: string,
+  plantMachines: PlantMachineRef[],
+  encyclopediaIdHint?: string,
+  machineInstanceIdHint?: string
+): boolean {
+  return Boolean(findMatchingPlantMachine(nodeName, plantMachines, encyclopediaIdHint, machineInstanceIdHint));
 }
 
 /**
@@ -215,8 +355,19 @@ export function inferColumnMapping(
     return { target: lc, confidence: 'exact', note: def ? `${def.label} (${def.calcs})` : 'Parametro canonico JOKER 80' };
   }
 
-  // 2. Metadati standard di contesto evento / serie temporale
-  if (METADATA_COLUMN_HINTS.has(lc) || lc.includes('macchina') || lc.includes('nodo') || lc.includes('asset') || lc.includes('timestamp')) {
+  // 2. Metadati standard di contesto evento / serie temporale (incluso header obbligatorio universale)
+  if (
+    METADATA_COLUMN_HINTS.has(lc) ||
+    lc.includes('macchina') ||
+    lc.includes('nodo') ||
+    lc.includes('asset') ||
+    lc.includes('timestamp') ||
+    lc === 'encyclopedia_id' ||
+    lc === 'machine_instance_id' ||
+    lc === 'operational_state' ||
+    lc === 'alarm_code' ||
+    lc === 'template_code'
+  ) {
     if (lc === 'vibrazioni_rms_mms') {
       return { target: '__METADATA__', confidence: 'metadata', note: 'Velocità RMS (mm/s) informativa: per #14 si usa accelerazione in g' };
     }
@@ -226,10 +377,56 @@ export function inferColumnMapping(
     if (lc === 'pressione_bar') {
       return { target: '__METADATA__', confidence: 'metadata', note: 'Pressione pneumatica di linea informativa (bar)' };
     }
-    return { target: '__METADATA__', confidence: 'metadata', note: 'Colonna di contesto (orario / nodo / evento / note)' };
+    return { target: '__METADATA__', confidence: 'metadata', note: 'Colonna di contesto / header universale' };
   }
   if (lc === 'temperatura_media_c' || lc === 'pezzi_prodotti') {
     return { target: '__METADATA__', confidence: 'metadata', note: 'Instradata automaticamente in base al macchinario della riga' };
+  }
+
+  // 2a. Alias nativi ufficiali dei costruttori OEM (G1-G4 & E80)
+  const oemAliasTarget = ALL_OEM_NATIVE_ALIAS_MAP[lc];
+  if (
+    oemAliasTarget &&
+    oemAliasTarget !== 'parametro' &&
+    oemAliasTarget !== 'valore' &&
+    oemAliasTarget !== 'timestamp_iso' &&
+    oemAliasTarget !== 'machine_instance_id' &&
+    oemAliasTarget !== 'operational_state' &&
+    oemAliasTarget !== 'alarm_code' &&
+    oemAliasTarget !== 'alarm_description'
+  ) {
+    const def = CANONICAL_CSV_TARGETS.find(t => t.key === oemAliasTarget);
+    return {
+      target: oemAliasTarget,
+      confidence: 'inferred',
+      note: `Preset OEM → ${def ? `${def.label} (${def.calcs})` : oemAliasTarget}`,
+    };
+  }
+
+  // 2b. Proiezione diretta dai 10 Template CSV Universali verso CANONICAL_CSV_TARGETS
+  for (const tpl of UNIVERSAL_CSV_TEMPLATE_LIST) {
+    const directCanonical = tpl.canonicalProjection[lc];
+    if (directCanonical && CANONICAL_CSV_TARGETS.some(t => t.key === directCanonical)) {
+      const def = CANONICAL_CSV_TARGETS.find(t => t.key === directCanonical);
+      return {
+        target: directCanonical,
+        confidence: 'inferred',
+        note: `Template ${tpl.code}: ${def ? `${def.label} (${def.calcs})` : directCanonical}`,
+      };
+    }
+    for (const [stdCol, aliasList] of Object.entries(tpl.columnAliases)) {
+      if (aliasList.includes(lc)) {
+        const proj = tpl.canonicalProjection[stdCol];
+        if (proj && CANONICAL_CSV_TARGETS.some(t => t.key === proj)) {
+          const def = CANONICAL_CSV_TARGETS.find(t => t.key === proj);
+          return {
+            target: proj,
+            confidence: 'inferred',
+            note: `Alias ${tpl.code} → ${def ? `${def.label} (${def.calcs})` : proj}`,
+          };
+        }
+      }
+    }
   }
 
   // 3. Inferenza intelligente per CSV esterni di altri PLC / fornitori (inglese o sigle)
@@ -305,53 +502,204 @@ function extractMetricsFromEventNote(
   nodeRole: ReturnType<typeof classifyMachineRole>,
   rowObj: Record<string, string>,
   extractedInputs: Record<string, any>
-) {
-  const text = `${rowObj.evento_o_allarme || ''} ${rowObj.note || ''}`.toLowerCase();
-  if (!text.trim()) return;
+): void {
+  const textFields = Object.entries(rowObj)
+    .filter(([k]) => {
+      const lc = k.toLowerCase();
+      return lc.includes('note') || lc.includes('event') || lc.includes('allarm') || lc.includes('alarm_desc') || lc.includes('descriz');
+    })
+    .map(([, v]) => String(v || ''))
+    .filter(Boolean);
 
-  const delayMatch = text.match(/(\d+(?:[.,]\d+)?)\s*(?:m|min|minuti)\s*(?:di\s*)?ritard|ritard[oa]\s*(?:di\s*)?(\d+(?:[.,]\d+)?)/i);
-  if (delayMatch) {
-    const val = Number((delayMatch[1] || delayMatch[2]).replace(',', '.'));
-    if (Number.isFinite(val)) {
-      extractedInputs.minuti_ritardo = val;
-      extractedInputs.ritardo_stimato_minuti = val;
-    }
-  }
+  if (textFields.length === 0) return;
+  const combined = textFields.join(' ');
+  const lower = combined.toLowerCase();
 
-  const satMatch = text.match(/saturazion[ei][^\d]*(\d+(?:[.,]\d+)?)\s*%/i);
-  if (satMatch) {
-    const val = Number(satMatch[1].replace(',', '.'));
-    if (Number.isFinite(val)) {
-      extractedInputs.saturazione_wms = val;
-    }
-  }
-
-  const socMatch = text.match(/(?:soc|batteria)[^\d]*(\d+(?:[.,]\d+)?)\s*%/i);
-  if (socMatch) {
-    const val = Number(socMatch[1].replace(',', '.'));
-    if (Number.isFinite(val)) {
-      extractedInputs.soc_medio_flotta_pct = val;
-    }
-  }
-
-  const umidLegnoMatch = text.match(/umidit[àa]\s*(?:legno)?[^\d]*(\d+(?:[.,]\d+)?)\s*%/i);
-  if (umidLegnoMatch) {
-    const val = Number(umidLegnoMatch[1].replace(',', '.'));
-    if (Number.isFinite(val)) {
-      if (nodeRole === 'WOODPECKER' || text.includes('legno')) {
-        extractedInputs.umidita_legno_pct = val;
-      } else {
-        extractedInputs.umidita_rilevata = val;
+  // Ritardo camion alle baie (es. "Camion con 52m ritardo")
+  if (nodeRole === 'BAIA' || lower.includes('ritard') || lower.includes('camion')) {
+    const mDelay = combined.match(/(\d+(?:[.,]\d+)?)\s*(?:m\b|min|minuti)/i);
+    if (mDelay) {
+      const val = Number(mDelay[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        extractedInputs.ritardo_stimato_minuti = val;
+        extractedInputs.minuti_ritardo = val;
       }
     }
   }
+
+  // Saturazione WMS SmartStore (es. "Saturazione oltre 91%")
+  if (nodeRole === 'WMS' || lower.includes('saturaz')) {
+    const mSat = combined.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (mSat) {
+      const val = Number(mSat[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        extractedInputs.saturazione_wms = val;
+      }
+    }
+  }
+
+  // Carica batteria SoC flotta LGV/AGV (es. "SoC batteria 74%")
+  if (nodeRole === 'LGV' || lower.includes('soc') || lower.includes('batteri')) {
+    const mSoc = combined.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (mSoc) {
+      const val = Number(mSoc[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        extractedInputs.soc_medio_flotta_pct = val;
+      }
+    }
+  }
+
+  // Umidita legno pallet Woodpecker (es. "Umidita legno 14.8%")
+  if (nodeRole === 'WOODPECKER' || lower.includes('umidit') || lower.includes('legno')) {
+    const mHum = combined.match(/(\d+(?:[.,]\d+)?)\s*%/);
+    if (mHum) {
+      const val = Number(mHum[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        if (nodeRole === 'WOODPECKER' || lower.includes('legno')) {
+          extractedInputs.umidita_legno_pct = val;
+        } else {
+          extractedInputs.umidita_rilevata = val;
+        }
+      }
+    }
+  }
+
+  // Vibrazioni in g (es. "vibrazione 0.62 g")
+  if (nodeRole === 'BEMA' || lower.includes('vibraz')) {
+    const mVib = combined.match(/(\d+(?:[.,]\d+)?)\s*g\b/i);
+    if (mVib) {
+      const val = Number(mVib[1].replace(',', '.'));
+      if (Number.isFinite(val)) {
+        extractedInputs.vibrazione_cuscinetti_g = val;
+      }
+    }
+  }
+}
+
+function detectUniversalTemplateAndStream(
+  rawHeaderCols: string[],
+  rows: Array<Record<string, string>>,
+  plantMachines: PlantMachineRef[],
+  selectedMachineRef?: PlantMachineRef,
+  fileName?: string
+): {
+  detectedUniversalTemplate: UniversalCsvTemplateCode;
+  streamType: UniversalStreamType;
+} {
+  const headerNorm = rawHeaderCols.map(c => c.toLowerCase().trim().replace(/[\s-]+/g, '_'));
+  const fileLower = String(fileName || '').toLowerCase();
+
+  // 1. Esplicito su colonna template_code o encyclopedia_id o selectedMachineRef
+  const tplColIdx = headerNorm.findIndex(c => c === 'template_code' || c === 'csv_template');
+  const encColIdx = headerNorm.findIndex(c => c === 'encyclopedia_id');
+  const alarmCodeIdx = headerNorm.findIndex(c => c === 'alarm_code');
+  const opStateIdx = headerNorm.findIndex(c => c === 'operational_state' || c === 'stato_operativo');
+  const eventColIdx = headerNorm.findIndex(c => c.includes('evento') || c.includes('allarme') || c === 'alarm_description');
+
+  let explicitTemplate: UniversalCsvTemplateCode | null = null;
+  if (tplColIdx !== -1) {
+    const firstTplVal = rows.map(r => r[rawHeaderCols[tplColIdx]]).find(Boolean);
+    if (firstTplVal) {
+      explicitTemplate = resolveUniversalTemplateCode(firstTplVal);
+    }
+  }
+  if (!explicitTemplate && encColIdx !== -1) {
+    const firstEncVal = rows.map(r => r[rawHeaderCols[encColIdx]]).find(Boolean);
+    if (firstEncVal) {
+      explicitTemplate = resolveUniversalTemplateCode(firstEncVal);
+    }
+  }
+  if (!explicitTemplate && selectedMachineRef) {
+    if (selectedMachineRef.templateCsv || selectedMachineRef.encyclopediaId) {
+      explicitTemplate = resolveUniversalTemplateCode(
+        selectedMachineRef.templateCsv || selectedMachineRef.encyclopediaId,
+        selectedMachineRef.categoria
+      );
+    }
+  }
+
+  // 2. Classificazione streamType (PRODUZIONE_KPI vs ALLARMI_EVENTI)
+  let hasAlarmRow = false;
+  for (const r of rows) {
+    if (alarmCodeIdx !== -1) {
+      const code = String(r[rawHeaderCols[alarmCodeIdx]] || '').trim().toUpperCase();
+      if (code && !['OK', 'NONE', '0', 'NO', '-', 'NORMAL', 'NORMALE'].includes(code)) {
+        hasAlarmRow = true;
+        break;
+      }
+    }
+    if (opStateIdx !== -1) {
+      const st = String(r[rawHeaderCols[opStateIdx]] || '').trim().toUpperCase();
+      if (st.includes('ALLARME') || st.includes('ALARM') || st.includes('BLOCCO') || st.includes('EMERGENZA') || st.includes('FAULT') || st.includes('ERR')) {
+        hasAlarmRow = true;
+        break;
+      }
+    }
+  }
+
+  const hasAlarmCols =
+    headerNorm.includes('alarm_severity') ||
+    headerNorm.includes('alarm_description') ||
+    headerNorm.includes('fault_subsystem') ||
+    (eventColIdx !== -1 && (hasAlarmRow || fileLower.includes('allarm') || fileLower.includes('alarm')));
+
+  const streamType: UniversalStreamType =
+    hasAlarmRow || hasAlarmCols || ((fileLower.includes('allarm') || fileLower.includes('alarm')) && headerNorm.length <= 8)
+      ? 'ALLARMI_EVENTI'
+      : 'PRODUZIONE_KPI';
+
+  if (explicitTemplate) {
+    return { detectedUniversalTemplate: explicitTemplate, streamType };
+  }
+
+  // 3. Scoring semantico sui 10 Template CSV Universali
+  const haystack = `${headerNorm.join(' ')} ${fileLower}`;
+  let bestCode: UniversalCsvTemplateCode = 'TPL_10_CONTROLLO_SW';
+  let bestScore = 0;
+
+  for (const tpl of UNIVERSAL_CSV_TEMPLATE_LIST) {
+    let score = 0;
+    for (const col of tpl.productionColumns) {
+      if (headerNorm.includes(col)) score += 5;
+    }
+    for (const col of tpl.alarmColumns) {
+      if (headerNorm.includes(col)) score += 3;
+    }
+    for (const [stdCol, aliasList] of Object.entries(tpl.columnAliases)) {
+      if (headerNorm.includes(stdCol)) score += 4;
+      for (const alias of aliasList) {
+        if (headerNorm.includes(alias)) score += 3;
+      }
+    }
+    for (const kw of tpl.signatureKeywords) {
+      if (haystack.includes(kw)) score += 2;
+    }
+    // Check matched plant machines in rows
+    if (tpl.code === 'TPL_04_FINE_LINEA' && (haystack.includes('bema') || haystack.includes('raptor') || haystack.includes('pallet'))) {
+      score += 2;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestCode = tpl.code;
+    }
+  }
+
+  if (bestScore === 0 && plantMachines.length > 0 && selectedMachineRef) {
+    bestCode = resolveUniversalTemplateCode(
+      selectedMachineRef.templateCsv || selectedMachineRef.encyclopediaId,
+      `${selectedMachineRef.nome} ${selectedMachineRef.categoria}`
+    );
+  }
+
+  return { detectedUniversalTemplate: bestCode, streamType };
 }
 
 export function parsePlantCsvContent(
   csvText: string,
   plantMachines: PlantMachineRef[] = [],
   selectedMachineId: string = 'AUTO_DETECT',
-  columnOverrides: Record<string, string> = {}
+  columnOverrides: Record<string, string> = {},
+  fileName?: string
 ): ParsedPlantCsvResult {
   const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
   if (lines.length < 2) {
@@ -361,25 +709,77 @@ export function parsePlantCsvContent(
   const firstLine = lines[0];
   const separator = firstLine.includes(';') ? ';' : ',';
   const rawHeaderCols = splitCsvLine(firstLine, separator);
-  const headerLower = rawHeaderCols.map(c => c.toLowerCase());
+  const headerLower = rawHeaderCols.map(c => c.toLowerCase().trim());
 
   const nodeColIdx = headerLower.findIndex(
-    c => c.includes('macchina') || c.includes('nodo') || c.includes('asset') || c.includes('device') || c.includes('linea')
+    c =>
+      c.includes('macchina') ||
+      c.includes('nodo') ||
+      c.includes('asset') ||
+      c.includes('device') ||
+      c.includes('linea') ||
+      c === 'machine_instance_id' ||
+      c === 'serialnumber' ||
+      c === 'deviceid' ||
+      c === 'cameraid' ||
+      c === 'robotid' ||
+      c === 'controllername' ||
+      c === 'machineid' ||
+      c === 'tag_strumento'
   );
+  const instColIdx = headerLower.findIndex(c => c === 'machine_instance_id');
+  const encColIdx = headerLower.findIndex(c => c === 'encyclopedia_id');
+  const tplColIdx = headerLower.findIndex(c => c === 'template_code' || c === 'csv_template');
+  const stateColIdx = headerLower.findIndex(
+    c =>
+      c === 'operational_state' ||
+      c === 'stato_operativo' ||
+      c === 'packmlstate' ||
+      c === 'opstate' ||
+      c === 'robot_mode'
+  );
+  const alarmColIdx = headerLower.findIndex(
+    c =>
+      c === 'alarm_code' ||
+      c === 'evento_o_allarme' ||
+      c === 'alarmcode' ||
+      c === 'msgnr' ||
+      c === 'errortype' ||
+      c === 'eventcode'
+  );
+
   const paramColIdx = headerLower.findIndex(
-    c => c.includes('parametro') || c.includes('chiave') || c.includes('key') || c.includes('tag') || c.includes('variabile')
+    c =>
+      c !== 'tag_strumento' &&
+      (c.includes('parametro') ||
+        c.includes('chiave') ||
+        c === 'key' ||
+        c === 'tag' ||
+        c === 'tagname' ||
+        c === 'tag_name' ||
+        c === 'tagindex' ||
+        c === 'varname' ||
+        c.includes('variabile'))
   );
   const valColIdx = headerLower.findIndex(
-    c => c === 'valore' || c === 'val' || c === 'value' || c.includes('valore') || c === 'lettura' || c === 'misura'
+    c =>
+      c === 'valore' ||
+      c === 'val' ||
+      c === 'value' ||
+      c === 'varvalue' ||
+      c.includes('valore') ||
+      c === 'lettura' ||
+      c === 'misura'
   );
 
   const isWideMatrix = paramColIdx === -1 && valColIdx === -1 && rawHeaderCols.length >= 2;
   const rows: Array<Record<string, string>> = [];
   const extractedInputs: Record<string, any> = {};
-  const foundNodesSet = new Set<string>();
+  const foundNodesMap = new Map<string, { encyclopediaId?: string; machineInstanceId?: string }>();
+  const extractedByMachine: Record<string, MachineExtractedTelemetry> = {};
 
   const selectedMachineRef = selectedMachineId !== 'AUTO_DETECT'
-    ? plantMachines.find(m => m.id === selectedMachineId)
+    ? plantMachines.find(m => m.id === selectedMachineId || m.encyclopediaId === selectedMachineId)
     : undefined;
   const selectedRoleHint = selectedMachineRef ? classifyMachineRole(`${selectedMachineRef.nome} ${selectedMachineRef.categoria}`) : 'ALTRO';
 
@@ -393,6 +793,49 @@ export function parsePlantCsvContent(
     });
     rows.push(rowObj);
   }
+
+  const { detectedUniversalTemplate, streamType: baseStreamType } = detectUniversalTemplateAndStream(
+    rawHeaderCols,
+    rows,
+    plantMachines,
+    selectedMachineRef,
+    fileName
+  );
+
+  const detectedHeaderOemPreset =
+    detectOemPresetFromHeaders(rawHeaderCols) ||
+    (headerLower.includes('msgnr') && headerLower.includes('text1')
+      ? resolveOemCsvPresetForMachine({ manufacturer: 'Siemens' })
+      : undefined);
+  const oemPreset =
+    detectedHeaderOemPreset ||
+    (selectedMachineRef ? resolveOemCsvPresetForMachine(selectedMachineRef) : undefined);
+
+  const hasNativeAlarmHeader =
+    headerLower.includes('msgnr') ||
+    headerLower.includes('alarmdescription') ||
+    headerLower.includes('alarmtext') ||
+    headerLower.includes('alarmmessage') ||
+    headerLower.includes('errortype') ||
+    headerLower.includes('eventcode');
+  const hasNativeAlarmRow =
+    alarmColIdx !== -1 &&
+    rows.some(r => {
+      const code = String(r[rawHeaderCols[alarmColIdx]] || '').trim().toUpperCase();
+      return Boolean(code) && !['OK', 'NONE', '0', 'NO', '-', 'NORMAL', 'NORMALE'].includes(code);
+    });
+  const streamType: UniversalStreamType =
+    baseStreamType === 'ALLARMI_EVENTI' || hasNativeAlarmRow || (hasNativeAlarmHeader && headerLower.includes('msgnr'))
+      ? 'ALLARMI_EVENTI'
+      : baseStreamType;
+
+  const normalizeDecimalIfNeeded = (rawVal: string): string => {
+    const trimmed = String(rawVal).trim();
+    if (oemPreset?.decimalSeparator === ',' && /^-?\d+,\d+$/.test(trimmed)) {
+      return trimmed.replace(',', '.');
+    }
+    return trimmed;
+  };
 
   // Analisi intelligente delle colonne (per Wizard e mapping automatico/manuale)
   const columnAnalysis: CsvColumnAnalysis[] = rawHeaderCols.map(colName => {
@@ -429,13 +872,86 @@ export function parsePlantCsvContent(
     }
   });
 
-  for (const rowObj of rows) {
-    if (isWideMatrix) {
-      const rowNodeName = nodeColIdx !== -1 ? (rowObj[rawHeaderCols[nodeColIdx]] || '') : '';
-      if (rowNodeName) {
-        foundNodesSet.add(rowNodeName);
+  const ensureMachineBucket = (
+    machineKey: string,
+    templateCode: UniversalCsvTemplateCode,
+    encyclopediaId?: string,
+    opState?: string,
+    alarmCode?: string
+  ): MachineExtractedTelemetry => {
+    if (!extractedByMachine[machineKey]) {
+      extractedByMachine[machineKey] = {
+        machineInstanceId: machineKey,
+        encyclopediaId,
+        templateCode,
+        operationalState: opState || undefined,
+        alarmCode: alarmCode || undefined,
+        metrics: {},
+      };
+    } else {
+      if (encyclopediaId && !extractedByMachine[machineKey].encyclopediaId) {
+        extractedByMachine[machineKey].encyclopediaId = encyclopediaId;
       }
-      const effectiveNodeName = rowNodeName || selectedMachineRef?.nome || selectedMachineRef?.id || '';
+      if (opState) extractedByMachine[machineKey].operationalState = opState;
+      if (alarmCode) extractedByMachine[machineKey].alarmCode = alarmCode;
+    }
+    return extractedByMachine[machineKey];
+  };
+
+  for (const rowObj of rows) {
+    const rawRowInst = instColIdx !== -1 ? (rowObj[rawHeaderCols[instColIdx]] || '').trim() : '';
+    const rawRowEnc = encColIdx !== -1 ? (rowObj[rawHeaderCols[encColIdx]] || '').trim() : '';
+    const rawRowTpl = tplColIdx !== -1 ? (rowObj[rawHeaderCols[tplColIdx]] || '').trim() : '';
+    const rawRowNode = nodeColIdx !== -1 ? (rowObj[rawHeaderCols[nodeColIdx]] || '').trim() : '';
+    const rawRowState = stateColIdx !== -1 ? (rowObj[rawHeaderCols[stateColIdx]] || '').trim() : '';
+    const rawRowAlarm = alarmColIdx !== -1 ? (rowObj[rawHeaderCols[alarmColIdx]] || '').trim() : '';
+
+    const matchedMachine = findMatchingPlantMachine(
+      rawRowNode || rawRowInst || rawRowEnc,
+      plantMachines,
+      rawRowEnc,
+      rawRowInst
+    );
+
+    const rowNodeDisplay = rawRowNode || rawRowInst || rawRowEnc;
+    if (rowNodeDisplay) {
+      foundNodesMap.set(rowNodeDisplay, {
+        encyclopediaId: rawRowEnc || matchedMachine?.encyclopediaId,
+        machineInstanceId: rawRowInst || matchedMachine?.id,
+      });
+    }
+
+    const bucketKey =
+      rawRowInst ||
+      matchedMachine?.id ||
+      rawRowEnc ||
+      rawRowNode ||
+      selectedMachineRef?.id ||
+      'PLANT_GLOBAL';
+
+    const resolvedEnc =
+      rawRowEnc ||
+      matchedMachine?.encyclopediaId ||
+      selectedMachineRef?.encyclopediaId ||
+      (/^G[1-4]-[A-Z0-9]+-[A-Z0-9]+-\d+$/i.test(rawRowNode) ? rawRowNode.toUpperCase() : undefined);
+
+    const rowTemplateCode: UniversalCsvTemplateCode = rawRowTpl
+      ? resolveUniversalTemplateCode(rawRowTpl, matchedMachine?.categoria)
+      : resolvedEnc || matchedMachine?.templateCsv
+        ? resolveUniversalTemplateCode(resolvedEnc || matchedMachine?.templateCsv, matchedMachine?.categoria)
+        : detectedUniversalTemplate;
+
+    const machineBucket = ensureMachineBucket(
+      bucketKey,
+      rowTemplateCode,
+      resolvedEnc,
+      rawRowState,
+      rawRowAlarm
+    );
+    const tplProjection = UNIVERSAL_CSV_TEMPLATES[rowTemplateCode]?.canonicalProjection || {};
+
+    if (isWideMatrix) {
+      const effectiveNodeName = rawRowNode || matchedMachine?.nome || selectedMachineRef?.nome || selectedMachineRef?.id || '';
       const nodeRole = classifyMachineRole(effectiveNodeName);
 
       rawHeaderCols.forEach(colName => {
@@ -445,10 +961,35 @@ export function parsePlantCsvContent(
         // Se c'è una colonna esplicita con mapping manuale escluso (`override === ''`), rispettala
         if (columnOverrides[colName] === '') return;
 
+        const lcCol = colName.toLowerCase().trim().replace(/[\s-]+/g, '_');
+        const isUniversalHeader =
+          lcCol === 'timestamp_iso' ||
+          lcCol === 'timestamp' ||
+          lcCol === 'timestring' ||
+          lcCol === 'dateandtime' ||
+          lcCol === 'datetime' ||
+          lcCol === 'time_ms' ||
+          lcCol === 'millitm' ||
+          lcCol === 'validity' ||
+          lcCol === 'marker' ||
+          lcCol === 'machine_instance_id' ||
+          lcCol === 'encyclopedia_id' ||
+          lcCol === 'operational_state' ||
+          lcCol === 'alarm_code' ||
+          lcCol === 'template_code' ||
+          lcCol === 'serialnumber' ||
+          lcCol === 'cameraid' ||
+          lcCol === 'robotid' ||
+          lcCol === 'controllername' ||
+          lcCol === 'machineid' ||
+          lcCol === 'tag_strumento' ||
+          lcCol === 'msgnr';
+
         // Instradamento specifico per colonna generica temperatura_media_c e pezzi_prodotti in Log Eventi
-        if (colName.toLowerCase() === 'temperatura_media_c' && columnOverrides[colName] === undefined) {
-          const parsedTemp = parseFlexibleInput(rawVal, colName);
+        if (lcCol === 'temperatura_media_c' && columnOverrides[colName] === undefined) {
+          const parsedTemp = parseFlexibleInput(normalizeDecimalIfNeeded(rawVal), colName);
           if (parsedTemp !== undefined) {
+            machineBucket.metrics[colName] = parsedTemp;
             if (nodeRole === 'LGV') {
               extractedInputs.temperatura_batterie_c = parsedTemp;
             } else if (nodeRole === 'RAPTOR') {
@@ -460,17 +1001,39 @@ export function parsePlantCsvContent(
           return;
         }
 
-        if (colName.toLowerCase() === 'pezzi_prodotti' && nodeRole === 'WOODPECKER' && columnOverrides[colName] === undefined) {
-          const parsedQty = parseFlexibleInput(rawVal, colName);
-          if (parsedQty !== undefined && Number(parsedQty) > 0) {
-            extractedInputs.throughput_pallet_ora = parsedQty;
+        if (lcCol === 'pezzi_prodotti' && columnOverrides[colName] === undefined) {
+          const parsedQty = parseFlexibleInput(normalizeDecimalIfNeeded(rawVal), colName);
+          if (parsedQty !== undefined) {
+            machineBucket.metrics[colName] = parsedQty;
+            if (nodeRole === 'WOODPECKER' && Number(parsedQty) > 0) {
+              extractedInputs.throughput_pallet_ora = parsedQty;
+            }
           }
+          if (nodeRole === 'WOODPECKER') return;
         }
 
-        const mappedTarget = colToTargetMap.get(colName);
+        const presetAlias = oemPreset?.nativeAliases?.[lcCol];
+        const validPresetAlias =
+          presetAlias &&
+          presetAlias !== 'parametro' &&
+          presetAlias !== 'valore' &&
+          presetAlias !== 'timestamp_iso' &&
+          presetAlias !== 'machine_instance_id' &&
+          presetAlias !== 'operational_state' &&
+          presetAlias !== 'alarm_code' &&
+          presetAlias !== 'alarm_description'
+            ? presetAlias
+            : undefined;
+        const mappedTarget = validPresetAlias || colToTargetMap.get(colName) || tplProjection[lcCol];
         const keyToWrite = mappedTarget || colName;
-        const parsed = parseFlexibleInput(rawVal, keyToWrite);
+        const parsed = parseFlexibleInput(normalizeDecimalIfNeeded(rawVal), keyToWrite);
         if (parsed !== undefined) {
+          if (!isUniversalHeader) {
+            machineBucket.metrics[colName] = parsed;
+            if (mappedTarget && mappedTarget !== colName) {
+              machineBucket.metrics[mappedTarget] = parsed;
+            }
+          }
           extractedInputs[colName] = parsed;
           if (mappedTarget && mappedTarget !== colName) {
             extractedInputs[mappedTarget] = parsed;
@@ -478,23 +1041,26 @@ export function parsePlantCsvContent(
         }
       });
 
-      extractMetricsFromEventNote(nodeRole, rowObj, extractedInputs);
+      const localNotesBucket: Record<string, any> = {};
+      extractMetricsFromEventNote(nodeRole, rowObj, localNotesBucket);
+      Object.entries(localNotesBucket).forEach(([k, v]) => {
+        extractedInputs[k] = v;
+        machineBucket.metrics[k] = v;
+      });
     } else {
-      const nodeName = nodeColIdx !== -1 ? (rowObj[rawHeaderCols[nodeColIdx]] || '') : '';
       const paramKey = paramColIdx !== -1 ? (rowObj[rawHeaderCols[paramColIdx]] || '') : (rawHeaderCols[0] ? (rowObj[rawHeaderCols[0]] || '') : '');
       const valRaw = valColIdx !== -1 ? rowObj[rawHeaderCols[valColIdx]] : (rawHeaderCols[1] ? rowObj[rawHeaderCols[1]] : undefined);
 
-      if (nodeName) {
-        foundNodesSet.add(nodeName);
-      }
       if (paramKey && valRaw !== undefined && valRaw !== '') {
         const inferred = inferColumnMapping(paramKey, [valRaw], selectedRoleHint);
         const canonicalKey = inferred.target && inferred.target !== '__METADATA__' ? inferred.target : paramKey;
-        const parsed = parseFlexibleInput(valRaw, canonicalKey);
+        const parsed = parseFlexibleInput(normalizeDecimalIfNeeded(valRaw), canonicalKey);
         if (parsed !== undefined) {
           extractedInputs[paramKey] = parsed;
+          machineBucket.metrics[paramKey] = parsed;
           if (canonicalKey !== paramKey) {
             extractedInputs[canonicalKey] = parsed;
+            machineBucket.metrics[canonicalKey] = parsed;
           }
         }
       }
@@ -507,8 +1073,8 @@ export function parsePlantCsvContent(
 
   const existing: string[] = [];
   const unknown: string[] = [];
-  foundNodesSet.forEach(nodeName => {
-    if (matchesExistingPlantMachine(nodeName, plantMachines)) {
+  foundNodesMap.forEach((hints, nodeName) => {
+    if (matchesExistingPlantMachine(nodeName, plantMachines, hints.encyclopediaId, hints.machineInstanceId)) {
       existing.push(nodeName);
     } else {
       unknown.push(nodeName);
@@ -533,6 +1099,11 @@ export function parsePlantCsvContent(
     detectedNodes: { existing, unknown },
     isHighSpeed,
     detectedFormat,
-    columnAnalysis
+    columnAnalysis,
+    detectedUniversalTemplate,
+    streamType,
+    extractedByMachine,
+    detectedOemPresetId: oemPreset?.id,
+    detectedOemPresetLabel: oemPreset?.label,
   };
 }

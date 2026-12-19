@@ -1,5 +1,6 @@
 import React from 'react';
-import { QuantumCalculationMeta } from '../types/quantum';
+import { FactoryTenant, QuantumCalculationMeta } from '../types/quantum';
+import { resolveDynamicCrossCategoryDetails } from '../data/calculationsMeta';
 import { X, Cpu, Zap, Lock, Unlock, Code2, Layers, FileCode } from 'lucide-react';
 
 interface Props {
@@ -7,6 +8,7 @@ interface Props {
   onClose: () => void;
   lastState?: string;
   isAdmin?: boolean;
+  activeTenant?: FactoryTenant;
   onOpenPythonCode?: (calc: QuantumCalculationMeta) => void;
 }
 
@@ -15,9 +17,11 @@ export const CircuitVisualizerModal: React.FC<Props> = ({
   onClose, 
   lastState,
   isAdmin = false,
+  activeTenant,
   onOpenPythonCode
 }) => {
   if (!calculation) return null;
+  const dynamicCross = resolveDynamicCrossCategoryDetails(calculation, activeTenant);
 
   const isLocked = calculation.entanglement === 'OBBLIGATORIO';
   const numQubits = 4;
@@ -94,14 +98,14 @@ export const CircuitVisualizerModal: React.FC<Props> = ({
                 ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
                 : 'bg-slate-950/80 border-slate-800 text-slate-400'
             }`}>
-              <div className="font-bold flex items-center gap-2 mb-1 text-slate-200">
+              <div className="font-bold flex items-center gap-2 mb-1 text-slate-200 flex-wrap">
                 <span className={calculation.isCrossCategory ? 'text-amber-400' : 'text-emerald-400'}>
                   {calculation.isCrossCategory ? '[+] Interconnessione CNOT Inter-Categoria:' : '[-] Elaborazione Autonoma Locale:'}
                 </span>
-                <span>{calculation.crossCategoryDetails.crossedWith}</span>
+                <span>{dynamicCross.modules}</span>
               </div>
               <p className="text-slate-300 leading-relaxed">
-                <strong className="text-slate-100">Dati e Parametri:</strong> {calculation.crossCategoryDetails.parametersOrData}
+                <strong className="text-slate-100">Dati e Parametri:</strong> {dynamicCross.parametersOrData}
               </p>
             </div>
           )}

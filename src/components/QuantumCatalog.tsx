@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { 
-  QUANTUM_CALCULATIONS, 
+  QUANTUM_CALCULATIONS,
+  resolveDynamicCrossCategoryDetails,
 } from '../data/calculationsMeta';
 import { QuantumCalculationMeta, MacroCategory, FactoryTenant } from '../types/quantum';
 import { QuantumEngine } from '../services/quantumEngine';
@@ -79,16 +80,17 @@ const CATEGORIES: MacroCategory[] = [
   '4. IoT & Controllo Macchine'
 ];
 
-export type DepartmentFilter = 'ALL' | 'INBOUND_CAMION' | 'LGV_AGV' | 'SMARTSTORE' | 'BEMA_SILKWORM' | 'ENERGY_MAINT' | 'SHIFTS_OPS';
+export type DepartmentFilter = 'ALL' | 'INBOUND_CAMION' | 'LGV_AGV' | 'SMARTSTORE' | 'BEMA_SILKWORM' | 'ENERGY_MAINT' | 'SHIFTS_OPS' | 'MULTI_OEM';
 
 export const DEPARTMENT_FILTERS: { id: DepartmentFilter; label: string; icon: string; calcIds: number[]; description: string }[] = [
-  { id: 'ALL', label: 'Tutti (21)', icon: '🏭', calcIds: Array.from({ length: 21 }, (_, i) => i + 1), description: 'Tutti i 21 algoritmi quantistici abilitati per questo stabilimento' },
-  { id: 'INBOUND_CAMION', label: 'Camion & Baie', icon: '🚚', calcIds: [1, 2, 10, 11, 12, 13, 21], description: 'Ottimizzazione attracco baie, saturazione piazzale, carico camion ed e-CMR' },
-  { id: 'LGV_AGV', label: 'Navette LGV', icon: '🚜', calcIds: [16, 17, 19], description: 'Routing anti-collisione, batterie BMS e microgrid di ricarica navette' },
-  { id: 'SMARTSTORE', label: 'Magazzino SmartStore', icon: '🏬', calcIds: [6, 7, 8, 9, 20], description: 'Saturazione stoccaggio, integrità scaffali, slotting 3D e ispezione pallet' },
+  { id: 'ALL', label: 'Tutti (27)', icon: '🏭', calcIds: Array.from({ length: 27 }, (_, i) => i + 1), description: 'Tutti i 27 algoritmi quantistici abilitati per questo stabilimento' },
+  { id: 'INBOUND_CAMION', label: 'Camion & Baie', icon: '🚚', calcIds: [1, 2, 10, 11, 12, 13, 21, 25], description: 'Ottimizzazione attracco baie, saturazione piazzale, carico camion, strumentazione ed e-CMR' },
+  { id: 'LGV_AGV', label: 'Navette LGV', icon: '🚜', calcIds: [16, 17, 19, 22], description: 'Routing anti-collisione, batterie BMS, microgrid di ricarica e Smart Track' },
+  { id: 'SMARTSTORE', label: 'Magazzino SmartStore', icon: '🏬', calcIds: [6, 7, 8, 9, 20, 27], description: 'Saturazione stoccaggio, integrità scaffali, slotting 3D, ispezione pallet e flusso globale' },
   { id: 'BEMA_SILKWORM', label: 'Fasciatori Bema', icon: '📦', calcIds: [14, 15], description: 'Tensione film, pre-stiro pallet, usura cuscinetti e vibrazioni Bema Silkworm' },
-  { id: 'ENERGY_MAINT', label: 'Robot, Qualità & Energia', icon: '⚡', calcIds: [4, 5, 14, 18, 19, 20, 21], description: 'Pallettizzatori robotici, controllo qualità, picchi potenza e manutenzione predittiva' },
-  { id: 'SHIFTS_OPS', label: 'Turni & Reparto', icon: '👥', calcIds: [3, 9, 12, 17], description: 'Schedulazione turni baie, batching ordini e allocazione risorse flotta' },
+  { id: 'ENERGY_MAINT', label: 'Robot, Qualità & Energia', icon: '⚡', calcIds: [4, 5, 14, 18, 19, 20, 21, 24, 26], description: 'Pallettizzatori robotici, fluidi, controllo qualità, PLC/bus, picchi potenza e manutenzione' },
+  { id: 'SHIFTS_OPS', label: 'Turni & Reparto', icon: '👥', calcIds: [3, 9, 12, 17, 27], description: 'Schedulazione turni baie, batching ordini, risorse flotta e bilanciamento end-to-end' },
+  { id: 'MULTI_OEM', label: 'Nuovi Processi (#22-#27)', icon: '🌐', calcIds: [22, 23, 24, 25, 26, 27], description: 'Calcoli estesi per Smart Track (TPL_05), OEM (TPL_06), Fluidi (TPL_08), Strumenti (TPL_09), PLC/Bus (TPL_10) ed End-to-End' },
 ];
 
 export interface SimulationMetricDef {
@@ -330,6 +332,86 @@ export const SIMULATION_CONFIGS: Record<number, SimulationConfig> = {
       { key: 'affidabilita_ricostruzione_barcode_pct', label: 'Affidabilità lettura barcode', unit: '%', betterDirection: 'higher' },
       { key: 'esito_lettura', label: 'Esito lettura GS1', betterDirection: 'neutral' },
       { key: 'stato_qubit_mitigato', label: 'Qubit Mitigato', betterDirection: 'neutral' },
+    ]
+  },
+  22: {
+    inputs: [
+      { key: 'mover_attivi', label: 'Mover attivi', unit: 'unità', betterDirection: 'neutral' },
+      { key: 'temp_statore_c', label: 'Temp statore', unit: '°C', betterDirection: 'lower', step: '0.5' },
+      { key: 'errore_inseguimento_um', label: 'Errore inseguimento', unit: 'µm', betterDirection: 'lower', step: '1' },
+      { key: 'gap_levitazione_mm', label: 'Gap levitazione', unit: 'mm', betterDirection: 'higher', step: '0.1' },
+    ],
+    outputs: [
+      { key: 'stabilita_levitazione_pct', label: 'Stabilità levitazione', unit: '%', betterDirection: 'higher' },
+      { key: 'stato_track', label: 'Stato Smart Track', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
+    ]
+  },
+  23: {
+    inputs: [
+      { key: 'mandrino_rpm', label: 'Regime mandrino', unit: 'RPM', betterDirection: 'neutral', step: '100' },
+      { key: 'pressione_pressa_bar', label: 'Pressione pressa', unit: 'bar', betterDirection: 'neutral', step: '5' },
+      { key: 'temperatura_processo_c', label: 'Temp processo', unit: '°C', betterDirection: 'lower', step: '0.5' },
+      { key: 'scostamento_contorno_um', label: 'Scostamento contorno', unit: 'µm', betterDirection: 'lower', step: '0.5' },
+      { key: 'scarti_pct', label: 'Scarti lotto', unit: '%', betterDirection: 'lower', step: '0.1' },
+    ],
+    outputs: [
+      { key: 'resa_qualita_pct', label: 'Resa qualità OEM', unit: '%', betterDirection: 'higher' },
+      { key: 'stato_processo', label: 'Stato processo', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
+    ]
+  },
+  24: {
+    inputs: [
+      { key: 'pressione_linea_bar', label: 'Pressione linea', unit: 'bar', betterDirection: 'higher', step: '0.1' },
+      { key: 'portata_fluido_l_h', label: 'Portata fluido', unit: 'L/h', betterDirection: 'neutral', step: '100' },
+      { key: 'temperatura_fluido_c', label: 'Temp fluido', unit: '°C', betterDirection: 'lower', step: '0.5' },
+      { key: 'perdita_aria_nl_min', label: 'Perdita aria compressa', unit: 'Nl/min', betterDirection: 'lower', step: '0.5' },
+      { key: 'vibrazione_pompa_g', label: 'Vibrazione pompa', unit: 'g', betterDirection: 'lower', step: '0.02' },
+    ],
+    outputs: [
+      { key: 'rischio_cavitazione_pct', label: 'Rischio cavitazione', unit: '%', betterDirection: 'lower' },
+      { key: 'stato_circuito', label: 'Stato circuito', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
+    ]
+  },
+  25: {
+    inputs: [
+      { key: 'portata_massica_kg_h', label: 'Portata massica', unit: 'kg/h', betterDirection: 'neutral', step: '50' },
+      { key: 'livello_serbatoio_pct', label: 'Livello serbatoio', unit: '%', betterDirection: 'neutral', step: '1' },
+      { key: 'pressione_processo_bar', label: 'Pressione processo', unit: 'bar', betterDirection: 'lower', step: '0.2' },
+      { key: 'ph_valore', label: 'Valore pH', unit: 'pH', betterDirection: 'neutral', step: '0.1' },
+    ],
+    outputs: [
+      { key: 'coerenza_misure_pct', label: 'Coerenza misure', unit: '%', betterDirection: 'higher' },
+      { key: 'stato_bilancio', label: 'Stato bilancio massa', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
+    ]
+  },
+  26: {
+    inputs: [
+      { key: 'scan_time_ms', label: 'Scan time PLC', unit: 'ms', betterDirection: 'lower', step: '0.5' },
+      { key: 'cpu_load_pct', label: 'Carico CPU', unit: '%', betterDirection: 'lower', step: '1' },
+      { key: 'errori_bus', label: 'Errori fieldbus', unit: 'err', betterDirection: 'lower', step: '1' },
+      { key: 'temp_quadro_o_igbt_c', label: 'Temp quadro/IGBT', unit: '°C', betterDirection: 'lower', step: '0.5' },
+    ],
+    outputs: [
+      { key: 'indice_salute_ot_pct', label: 'Salute rete OT', unit: '%', betterDirection: 'higher' },
+      { key: 'stato_controllo', label: 'Stato PLC/Bus', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
+    ]
+  },
+  27: {
+    inputs: [
+      { key: 'oee_impianto_pct', label: 'OEE impianto', unit: '%', betterDirection: 'higher', step: '0.5' },
+      { key: 'cadenza_pezzi_ora', label: 'Cadenza linea', unit: 'pz/h', betterDirection: 'higher', step: '50' },
+      { key: 'scarti_pct', label: 'Scarti globali', unit: '%', betterDirection: 'lower', step: '0.1' },
+      { key: 'saturazione_buffer', label: 'Saturazione buffer (0-1)', unit: 'idx', betterDirection: 'lower', step: '0.02' },
+    ],
+    outputs: [
+      { key: 'indice_equilibrio_impianto_pct', label: 'Equilibrio impianto', unit: '%', betterDirection: 'higher' },
+      { key: 'stato_flusso', label: 'Stato flusso globale', betterDirection: 'neutral' },
+      { key: 'stato_qubit', label: 'Stato Qubit', betterDirection: 'neutral' },
     ]
   }
 };
@@ -779,7 +861,12 @@ export const QuantumCatalog: React.FC<Props> = ({
       (lower.includes('robot') && [18].includes(c.id)) ||
       (lower.includes('woodpecker') && [20].includes(c.id)) ||
       ((lower.includes('raptor') || lower.includes('sscc')) && [5, 21].includes(c.id)) ||
-      (lower.includes('oee') && [3, 14, 18].includes(c.id))
+      ((lower.includes('track') || lower.includes('xts') || lower.includes('mover') || lower.includes('itrak')) && [22].includes(c.id)) ||
+      ((lower.includes('oem') || lower.includes('cnc') || lower.includes('pressa') || lower.includes('sacmi')) && [23].includes(c.id)) ||
+      ((lower.includes('fluid') || lower.includes('pomp') || lower.includes('aria') || lower.includes('cavitaz')) && [24].includes(c.id)) ||
+      ((lower.includes('coriolis') || lower.includes('ph') || lower.includes('serbato') || lower.includes('strument')) && [25].includes(c.id)) ||
+      ((lower.includes('plc') || lower.includes('bus') || lower.includes('profinet') || lower.includes('ethercat')) && [26].includes(c.id)) ||
+      (lower.includes('oee') && [3, 14, 18, 27].includes(c.id))
     );
   };
 
@@ -1174,22 +1261,25 @@ export const QuantumCatalog: React.FC<Props> = ({
         </div>
 
         {/* Banner Reparti Uniti per Operatore */}
-        {calc.entanglement === 'OBBLIGATORIO' && calc.crossCategoryDetails ? (
-          <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs sm:text-sm font-mono flex items-center justify-between flex-wrap gap-2">
-            <span className="flex items-center gap-2">
-              <Shuffle className="w-4 h-4 text-amber-400 shrink-0" />
-              <span><strong>Più reparti:</strong> [{calc.category}] ⟷ [{calc.crossCategoryDetails.crossedWith}]</span>
-            </span>
-            <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-xs">
-              {calc.crossCategoryDetails.modules}
-            </span>
-          </div>
-        ) : (
-          <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 text-slate-300 text-xs sm:text-sm font-mono flex items-center gap-2">
-            <ArrowRight className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span><strong>Reparto singolo:</strong> [{calc.category}] ({calc.technicalModule})</span>
-          </div>
-        )}
+        {(() => {
+          const dynCross = resolveDynamicCrossCategoryDetails(calc, activeTenant);
+          return calc.entanglement === 'OBBLIGATORIO' && calc.crossCategoryDetails ? (
+            <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs sm:text-sm font-mono flex items-center justify-between flex-wrap gap-2">
+              <span className="flex items-center gap-2">
+                <Shuffle className="w-4 h-4 text-amber-400 shrink-0" />
+                <span><strong>Più reparti:</strong> [{calc.category}] ⟷ [{dynCross.crossedWith}]</span>
+              </span>
+              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold text-xs">
+                {dynCross.modules}
+              </span>
+            </div>
+          ) : (
+            <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 text-slate-300 text-xs sm:text-sm font-mono flex items-center gap-2">
+              <ArrowRight className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span><strong>Reparto singolo:</strong> [{calc.category}] ({calc.technicalModule})</span>
+            </div>
+          );
+        })()}
 
         {/* Grandi Schede KPI per l'Operatore */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1761,16 +1851,16 @@ export const QuantumCatalog: React.FC<Props> = ({
               </button>
             )}
 
-            {/* DOCUMENTAZIONE LOGICA DEI 21 CALCOLI (Copia & Scarica) - SOLO PER AMMINISTRATORE */}
+            {/* DOCUMENTAZIONE LOGICA DEI 27 CALCOLI (Copia & Scarica) - SOLO PER AMMINISTRATORE */}
             {isAdmin && (
               <button
                 type="button"
                 onClick={() => setIsLogicDocModalOpen(true)}
                 className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-300 hover:text-white border border-cyan-500/40 text-xs font-mono font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
-                title="Apri casella di testo con tutta la logica quantistica e classica dei 21 calcoli per copiarla o scaricarla"
+                title="Apri casella di testo con tutta la logica quantistica e classica dei 27 calcoli per copiarla o scaricarla"
               >
                 <FileText className="w-4 h-4 text-cyan-400" />
-                <span>Logica 21 Calcoli (Copia & Scarica)</span>
+                <span>Logica 27 Calcoli (Copia & Scarica)</span>
               </button>
             )}
           </div>
@@ -1832,7 +1922,7 @@ export const QuantumCatalog: React.FC<Props> = ({
 
               <div className="space-y-1.5">
                 <span className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block">
-                  Parametri CSV Attualmente Usati dai 21 Calcoli ({Object.keys(activeCsvSnapshot.params).length}):
+                  Parametri CSV Attualmente Usati dai 27 Calcoli ({Object.keys(activeCsvSnapshot.params).length}):
                 </span>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                   {Object.entries(activeCsvSnapshot.params).map(([key, val]) => {
@@ -2125,7 +2215,7 @@ export const QuantumCatalog: React.FC<Props> = ({
                               {calc.isCrossCategory ? 'Parametri accoppiati:' : 'Dettaglio:'}
                             </span>
                             <span className="text-slate-200 text-[10px] leading-snug">
-                              {calc.crossCategoryDetails?.parametersOrData || calc.description}
+                              {resolveDynamicCrossCategoryDetails(calc, activeTenant).parametersOrData || calc.description}
                             </span>
                           </div>
                           <div className="text-[9.5px] text-yellow-300 pt-1 border-t border-slate-800/80 font-bold">
@@ -2285,16 +2375,18 @@ export const QuantumCatalog: React.FC<Props> = ({
               </div>
 
               {/* Reparti & Parametri Accoppiati (Più reparti vs Reparto singolo) */}
-              {selectedCpuCalc.isCrossCategory && selectedCpuCalc.crossCategoryDetails ? (
+              {selectedCpuCalc.isCrossCategory && selectedCpuCalc.crossCategoryDetails ? (() => {
+                const dynCpuCross = resolveDynamicCrossCategoryDetails(selectedCpuCalc, activeTenant);
+                return (
                 <div className="p-4 rounded-xl bg-gradient-to-r from-amber-950/50 via-slate-900 to-amber-950/30 border border-yellow-400/40 space-y-3 text-xs sm:text-sm">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <span className="px-2.5 py-0.5 rounded-md bg-yellow-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-[0_0_10px_rgba(250,204,21,0.35)]">
                       <Shuffle className="w-3.5 h-3.5 stroke-[2.5]" />
                       Più reparti
                     </span>
-                    {selectedCpuCalc.crossCategoryDetails.modules && (
+                    {dynCpuCross.modules && (
                       <span className="px-2 py-0.5 rounded bg-yellow-400/15 border border-yellow-400/40 text-yellow-300 font-bold text-xs">
-                        {selectedCpuCalc.crossCategoryDetails.modules}
+                        {dynCpuCross.modules}
                       </span>
                     )}
                   </div>
@@ -2305,14 +2397,14 @@ export const QuantumCatalog: React.FC<Props> = ({
                     </span>
                     <span className="text-yellow-300 font-black text-base px-0.5">⟷</span>
                     <span className="px-2.5 py-1 rounded bg-slate-950 text-yellow-300 border border-yellow-400/40 font-bold text-xs">
-                      {selectedCpuCalc.crossCategoryDetails.crossedWith}
+                      {dynCpuCross.crossedWith}
                     </span>
                   </div>
 
-                  {selectedCpuCalc.crossCategoryDetails.parametersOrData && (
+                  {dynCpuCross.parametersOrData && (
                     <div className="text-xs text-slate-200 bg-slate-950/80 p-3 rounded-lg border border-slate-800 leading-relaxed">
                       <span className="text-yellow-300 font-bold">Parametri accoppiati: </span>
-                      <span>{selectedCpuCalc.crossCategoryDetails.parametersOrData}</span>
+                      <span>{dynCpuCross.parametersOrData}</span>
                     </div>
                   )}
 
@@ -2320,7 +2412,8 @@ export const QuantumCatalog: React.FC<Props> = ({
                     Intreccia qubit e variabili tra più reparti tramite Gate CNOT quantistici.
                   </p>
                 </div>
-              ) : (
+                );
+              })() : (
                 <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2.5 text-xs sm:text-sm">
                   <div className="flex items-center flex-wrap gap-2">
                     <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold text-xs flex items-center gap-1.5">
@@ -2411,7 +2504,7 @@ export const QuantumCatalog: React.FC<Props> = ({
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
-                    Logica Quantistica & Classica dei 21 Calcoli
+                    Logica Quantistica & Classica dei 27 Calcoli
                     <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
                       SM.I.LE80 / CUDA-Q
                     </span>
@@ -2442,7 +2535,7 @@ export const QuantumCatalog: React.FC<Props> = ({
                   type="button"
                   onClick={() => {
                     navigator.clipboard.writeText(ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION);
-                    setToastMessage('Tutta la logica dei 21 calcoli copiata negli appunti!');
+                    setToastMessage('Tutta la logica dei 27 calcoli copiata negli appunti!');
                     setTimeout(() => setToastMessage(null), 3000);
                   }}
                   className="px-3.5 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm"
@@ -2458,7 +2551,7 @@ export const QuantumCatalog: React.FC<Props> = ({
                     const url = URL.createObjectURL(blob);
                     const a = document.createElement('a');
                     a.href = url;
-                    a.download = 'LOGICA_21_CALCOLI_QUANTISTICI_SM_I_LE80.md';
+                    a.download = 'LOGICA_27_CALCOLI_QUANTISTICI_SM_I_LE80.md';
                     document.body.appendChild(a);
                     a.click();
                     document.body.removeChild(a);
@@ -2481,13 +2574,13 @@ export const QuantumCatalog: React.FC<Props> = ({
                 value={ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION}
                 onClick={(e) => (e.target as HTMLTextAreaElement).select()}
                 className="w-full h-[55vh] p-4 rounded-xl bg-slate-950 border border-slate-800 text-cyan-200 text-xs font-mono leading-relaxed resize-none focus:outline-none focus:border-cyan-500/60 selection:bg-cyan-500/30 selection:text-white"
-                placeholder="Caricamento logica dei 21 calcoli..."
+                placeholder="Caricamento logica dei 27 calcoli..."
               />
             </div>
 
             {/* Footer */}
             <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/80 flex items-center justify-between text-xs text-slate-400">
-              <span>{ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION.length} caratteri • 21 algoritmi documentati</span>
+              <span>{ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION.length} caratteri • 27 algoritmi documentati</span>
               <button
                 type="button"
                 onClick={() => setIsLogicDocModalOpen(false)}
@@ -2508,6 +2601,7 @@ export const QuantumCatalog: React.FC<Props> = ({
         canView={canViewPythonCode}
         result={selectedPythonCalc ? results[selectedPythonCalc.id] : undefined}
         inputs={selectedPythonCalc ? formInputs[selectedPythonCalc.id] : undefined}
+        activeTenant={activeTenant}
         userRole={currentUser?.ruolo}
         userName={currentUser?.nomeCompleto || currentUser?.username}
         onRecompute={async (calc) => {

@@ -399,7 +399,7 @@ export const CompanyPlantSelectorModal: React.FC<Props> = ({
                         {/* Plant Asset Specs */}
                         <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
                           <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
-                            {macchinariCount} Macchinari Elettric80
+                            {macchinariCount} Macchinari & Nodi
                           </span>
                           <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 text-slate-300">
                             {agvCount} Navette LGV/AGV
@@ -442,7 +442,7 @@ export const CompanyPlantSelectorModal: React.FC<Props> = ({
         {/* Footer */}
         <div className="px-4 sm:px-6 py-3 border-t border-slate-800 bg-slate-950/70 flex items-center justify-between text-xs font-mono text-slate-500 shrink-0">
           <span>Infrastruttura Multi-Tenant SM.I.LE80</span>
-          <span>Sincronizzazione Automatica dei 21 Calcoli</span>
+          <span>Sincronizzazione Automatica dei 27 Calcoli</span>
         </div>
       </div>
     </div>

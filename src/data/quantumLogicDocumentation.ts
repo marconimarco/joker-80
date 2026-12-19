@@ -1,12 +1,12 @@
 /**
- * Documentazione Tecnica Integrale: Logica Quantistica e Classica dei 21 Calcoli SM.I.LE80
+ * Documentazione Tecnica Integrale: Logica Quantistica e Classica dei 27 Calcoli SM.I.LE80
  * Allineata 1:1 con QuantumEngine, QUANTUM_CALCULATIONS e soglie INDUSTRIAL_THRESHOLDS.
  */
-export const ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION = `# ARCHITETTURA E LOGICA MATEMATICA DEI 21 CALCOLI QUANTISTICI E CLASSICI
-## Middleware Quantistico JOKER 80 • Piattaforma Industriale SM.I.LE80 (Elettric80)
+export const ALL_21_CALCULATIONS_LOGIC_DOCUMENTATION = `# ARCHITETTURA E LOGICA MATEMATICA DEI 27 CALCOLI QUANTISTICI E CLASSICI
+## Middleware Quantistico JOKER 80 • Piattaforma Industriale SM.I.LE80 (Multi-Costruttore G1–G4)
 ================================================================================
 
-Questo documento raccoglie la trattazione analitica di ciascuno dei 21 algoritmi
+Questo documento raccoglie la trattazione analitica di ciascuno dei 27 algoritmi
 eseguiti sul motore di calcolo dell'applicazione e negli script NVIDIA CUDA-Q.
 Per ogni calcolo sono riportati in modo coerente:
 1. Reparto e Modulo Tecnico
@@ -251,6 +251,58 @@ CATEGORIA 4: IOT & CONTROLLO MACCHINE (ECS / SDM) & STAZIONI DEDICATE
   * ATTENZIONE: grado CLASSE_C, affidabilità < 80% oppure temp testina > 65 °C
   * CRITICO: grado CLASSE_F oppure affidabilità < 65%.
 - Risultato: Affidabilità lettura barcode GS1-128 (%) e stato qualità etichettatura.
+
+--------------------------------------------------------------------------------
+CATEGORIA 5: ESTENSIONI MULTI-COSTRUTTORE (TPL_05 – TPL_10)
+--------------------------------------------------------------------------------
+
+### CALCOLO 22: Quantum Optimal Control (QOC) - Smart Track Dynamics
+- Collegamento Reparti: [-] Locale (SDM Smart Track isolato - XTS, XPlanar, ACOPOStrak/6D, FLOW6D, iTRAK).
+- Parametri Input: mover_attivi, velocita_mover_ms, accelerazione_mover_ms2, temp_statore_c, errore_inseguimento_um, gap_levitazione_mm.
+- Soglie Allarme:
+  * ATTENZIONE: temp_statore_c > 60 °C, errore_inseguimento_um > 50 µm o gap_levitazione_mm < 1.6 mm
+  * CRITICO: temp_statore_c > 75 °C, errore_inseguimento_um > 100 µm o gap_levitazione_mm < 1.0 mm.
+- Risultato: Indice di stabilità levitazione (%) e stato derating magnetico mover.
+
+### CALCOLO 23: Quantum Annealing (QAOA) - Processo & Qualità OEM
+- Collegamento Reparti: [+] Incrociato (MIP Produzione OEM <-> Controllo Qualità) con Entanglement CNOT.
+- Parametri Input: mandrino_rpm, pressione_pressa_bar, temperatura_processo_c, scostamento_contorno_um, scarti_pct.
+- Soglie Allarme:
+  * ATTENZIONE: scarti_pct > 2.0%, temperatura_processo_c > 85 °C o scostamento_contorno_um > 10 µm
+  * CRITICO: scarti_pct > 5.0%, temperatura_processo_c > 110 °C o scostamento_contorno_um > 25 µm.
+- Risultato: Resa qualitativa stimata (%) e conformità processo OEM.
+
+### CALCOLO 24: Quantum Harmonic Diagnosis - Fluidi, Pompe & Cavitazione
+- Collegamento Reparti: [-] Locale (ECS Fluidi & Pneumatica isolato - GEA, Festo, SMC, Bürkert, Parker).
+- Parametri Input: pressione_linea_bar, portata_fluido_l_h, apertura_valvola_pct, temperatura_fluido_c, perdita_aria_nl_min, vibrazione_pompa_g.
+- Soglie Allarme:
+  * ATTENZIONE: vibrazione_pompa_g > 0.45 g, perdita_aria_nl_min > 15 Nl/min, temperatura_fluido_c > 65 °C o pressione_linea_bar < 4.5 bar
+  * CRITICO: vibrazione_pompa_g > 0.70 g, pressione_linea_bar < 3.5 bar o temperatura_fluido_c > 85 °C.
+- Risultato: Rischio cavitazione (%) e diagnostica circuiti idraulici/pneumatici.
+
+### CALCOLO 25: Quantum State Estimation - Strumentazione & Bilancio Massa
+- Collegamento Reparti: [+] Incrociato (MIP Strumentazione Campo <-> ECS Fluidi Processo) con Entanglement CNOT.
+- Parametri Input: portata_massica_kg_h, livello_serbatoio_pct, pressione_processo_bar, temperatura_processo_c, ph_valore, conducibilita_ms_cm.
+- Soglie Allarme:
+  * ATTENZIONE: livello < 15% o > 90%, pressione > 12 bar, pH < 5.5 o > 8.5
+  * CRITICO: livello < 5% o > 97%, pressione > 18 bar, pH < 4.5 o > 9.5.
+- Risultato: Coerenza misure chimico-fisiche (%) e stato bilancio di massa.
+
+### CALCOLO 26: Quantum Time-Series Anomaly - Salute PLC, Bus & Rete OT
+- Collegamento Reparti: [+] Incrociato (SDM PLC/DCS/SCADA <-> ECS Quadri & Drive) con Entanglement CNOT.
+- Parametri Input: scan_time_ms, cpu_load_pct, nodi_bus_attivi, errori_bus, temp_quadro_o_igbt_c.
+- Soglie Allarme:
+  * ATTENZIONE: scan_time_ms > 10 ms, cpu_load_pct > 75%, errori_bus >= 3 o temp_quadro_o_igbt_c > 55 °C
+  * CRITICO: scan_time_ms > 20 ms, cpu_load_pct > 90%, errori_bus >= 10 o temp_quadro_o_igbt_c > 70 °C.
+- Risultato: Indice salute OT/PLC (%) e diagnostica rete fieldbus.
+
+### CALCOLO 27: Quantum Cross-Flow Optimizer - Bilanciamento End-to-End Impianto
+- Collegamento Reparti: [+] Incrociato (WMS Flusso Globale <-> OEM/Track <-> Fluidi/PLC) con Entanglement CNOT.
+- Parametri Input: oee_impianto_pct, cadenza_pezzi_ora, scarti_pct, potenza_erogata_totale_kw, saturazione_buffer.
+- Soglie Allarme:
+  * ATTENZIONE: oee_impianto_pct < 80%, scarti_pct > 2.5% o saturazione_buffer >= 0.78
+  * CRITICO: oee_impianto_pct < 65%, scarti_pct > 5.0% o saturazione_buffer >= 0.90.
+- Risultato: Indice equilibrio end-to-end (%) e stato coordinamento multi-reparto.
 
 ================================================================================
 CONFORMITÀ ARCHITETTURALE NIS2 & PIPELINE HARDWARE

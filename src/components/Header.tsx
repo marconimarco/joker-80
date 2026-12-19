@@ -171,7 +171,7 @@ export const Header: React.FC<Props> = ({
       <div className="border-t border-slate-800/80 bg-slate-950/80">
         <div className="max-w-[1600px] mx-auto px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
           <nav aria-label="Sezioni Principali" className="flex items-center gap-2 sm:gap-2.5 flex-nowrap shrink-0">
-            {/* 1. Catalogo (21 Calcoli) */}
+            {/* 1. Catalogo (27 Calcoli) */}
             <button
               type="button"
               onClick={() => onChangeView('catalog')}
@@ -180,10 +180,10 @@ export const Header: React.FC<Props> = ({
                   ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/50 shadow-md shadow-cyan-500/10'
                   : 'text-slate-400 hover:text-slate-200 hover:bg-slate-900 border border-transparent'
               }`}
-              title="Catalogo Fabbrica dei 21 Algoritmi CUDA-Q con calcoli dello stabilimento"
+              title="Catalogo Fabbrica dei 27 Algoritmi CUDA-Q con calcoli dello stabilimento"
             >
               <LayoutGrid className="w-4 h-4 text-cyan-400" />
-              <span>Catalogo (21 Calcoli)</span>
+              <span>Catalogo (27 Calcoli)</span>
             </button>
 
             {/* 3. Notifiche */}

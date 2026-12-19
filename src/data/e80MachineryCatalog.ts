@@ -1,13 +1,18 @@
 import { MachineAsset, PlantNodeType } from '../types/quantum';
+import { UniversalCsvTemplateCode } from './universalCsvTemplates';
 
 export interface E80MachineryDefinition {
   tipo: string;
+  hierarchicalId: string;
+  categoryCode: string;
   label: string;
   category: string;
   defaultNome: string;
   defaultReparto: string;
   defaultPlcTag: string;
   associatedNodeKey: PlantNodeType;
+  nodeType: 'Macchina Fissa' | 'Veicolo Mobile' | 'Controllore' | 'Software';
+  templateCsv: UniversalCsvTemplateCode;
   descrizione: string;
   defaultTelemetria: Record<string, any>;
 }
@@ -18,8 +23,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'BEMA_FASCIATORE',
+    hierarchicalId: 'G3-E80-FAS-01',
+    categoryCode: 'FAS',
     label: 'Bema Silkworm - Fasciatore Robotico a Braccio Rotante (Standard)',
-    category: 'Fasciatori & Packaging Fine Linea (Bema / E80)',
+    category: '[FAS] Fasciatori ad Anello / Braccio & Packaging (Bema / E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Fasciatore Robotico Bema Silkworm',
     defaultReparto: 'Fine Linea Confezionamento (ECS)',
     defaultPlcTag: 'DB104.BEMA_SILKWORM_TENSIONE',
@@ -36,8 +45,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'BEMA_SILKWORM_DOUBLE',
+    hierarchicalId: 'G3-E80-FAS-02',
+    categoryCode: 'FAS',
     label: 'Bema Silkworm Double Head - Fasciatore ad Alta Cadenza (160 pal/h)',
-    category: 'Fasciatori & Packaging Fine Linea (Bema / E80)',
+    category: '[FAS] Fasciatori ad Anello / Braccio & Packaging (Bema / E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Fasciatore Bema Silkworm Double Head',
     defaultReparto: 'Fine Linea Confezionamento (ECS)',
     defaultPlcTag: 'DB105.BEMA_DOUBLE_HEAD_STATUS',
@@ -54,8 +67,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'BEMA_BOXMOVE',
+    hierarchicalId: 'G3-E80-FAS-03',
+    categoryCode: 'FAS',
     label: 'Bema BoxMove - Sistema Robotico di Confezionamento Scatole',
-    category: 'Fasciatori & Packaging Fine Linea (Bema / E80)',
+    category: '[FAS] Fasciatori ad Anello / Braccio & Packaging (Bema / E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Sistema di Confezionamento Bema BoxMove',
     defaultReparto: 'Imballaggio Secondario & Cartoni',
     defaultPlcTag: 'DB108.BOXMOVE_FEED_SPEED',
@@ -70,8 +87,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'CAPPUCCIATRICE_STRETCH_HOOD',
+    hierarchicalId: 'G3-E80-FAS-04',
+    categoryCode: 'FAS',
     label: 'Incappucciatrice Stretch Hood E80 (Tenuta Stagna & Cappuccio Tubolare)',
-    category: 'Fasciatori & Packaging Fine Linea (Bema / E80)',
+    category: '[FAS] Fasciatori ad Anello / Braccio & Packaging (Bema / E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Incappucciatrice Elastica Stretch Hood E80',
     defaultReparto: 'Fine Linea Confezionamento Impermeabile',
     defaultPlcTag: 'DB112.HOOD_STRETCH_RATIO',
@@ -90,8 +111,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'ISOLA_ROBOT',
+    hierarchicalId: 'G3-E80-PAL-01',
+    categoryCode: 'PAL',
     label: 'Isola Robotica di Pallettizzazione Antropomorfa (Robot 4/6 Assi)',
-    category: 'Pallettizzazione & Packaging Robotico (E80)',
+    category: '[PAL] Pallettizzatori & Isole Robotiche (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Isola Robotica Pallettizzazione Antropomorfa',
     defaultReparto: 'Pallettizzazione & Packaging Secondario',
     defaultPlcTag: 'DB120.ROBOT_PALLET_READY',
@@ -107,8 +132,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'PALLETTIZZATORE_STRATO',
+    hierarchicalId: 'G3-E80-PAL-02',
+    categoryCode: 'PAL',
     label: 'Pallettizzatore a Spinta e a Strati Continuo (Alta Velocità)',
-    category: 'Pallettizzazione & Packaging Robotico (E80)',
+    category: '[PAL] Pallettizzatori & Isole Robotiche (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Pallettizzatore Meccanico a Strati ad Alta Velocità',
     defaultReparto: 'Pallettizzazione Fardelli & Casse',
     defaultPlcTag: 'DB125.LAYER_PALLETIZER_POS',
@@ -123,8 +152,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'ROBOT_DEPALETTIZZATORE',
+    hierarchicalId: 'G3-E80-PAL-03',
+    categoryCode: 'PAL',
     label: 'Isola di Depallettizzazione Automatica (Scarico Pallet Inbound)',
-    category: 'Pallettizzazione & Packaging Robotico (E80)',
+    category: '[PAL] Pallettizzatori & Isole Robotiche (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Isola Robotica di Depallettizzazione Automatica',
     defaultReparto: 'Alimentazione Linea & Ricevimento Materie',
     defaultPlcTag: 'DB130.DEPALLETIZER_CYCLE_ACTIVE',
@@ -139,8 +172,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'APPLICATORE_INTERFALDE',
+    hierarchicalId: 'G3-E80-PAL-04',
+    categoryCode: 'PAL',
     label: 'Robot Applicatore Interfalde & Fogli Antiscivolo E80',
-    category: 'Pallettizzazione & Packaging Robotico (E80)',
+    category: '[PAL] Pallettizzatori & Isole Robotiche (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Robot Posizionatore Interfalde tra i Piani',
     defaultReparto: 'Pallettizzazione & Packaging Secondario',
     defaultPlcTag: 'DB135.SLIP_SHEET_VACUUM',
@@ -152,14 +189,38 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
       vuotoVentoseBar: -0.82
     }
   },
+  {
+    tipo: 'DRAGON_PALLETTIZZATORE',
+    hierarchicalId: 'G3-E80-PAL-05',
+    categoryCode: 'PAL',
+    label: 'E80 Dragon - Sistema Pallettizzatore Cartesiano/Robotico Integrato',
+    category: '[PAL] Pallettizzatori & Isole Robotiche (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
+    defaultNome: 'Pallettizzatore E80 Dragon',
+    defaultReparto: 'Pallettizzazione & Packaging Secondario',
+    defaultPlcTag: 'DB138.E80_DRAGON_PAL_CYCLE',
+    associatedNodeKey: 'ISOLA_ROBOT',
+    descrizione: 'Pallettizzatore modulare E80 Dragon ad alta cadenza per gestione multi-referenza di cartoni, fardelli e casse.',
+    defaultTelemetria: {
+      colliMinuto: 145,
+      palletOra: 92,
+      pressioneVuotoBar: -0.86,
+      oeeLocalePct: 95.4
+    }
+  },
 
   // =========================================================================
   // 3. ISPEZIONE & CONTROLLO QUALITÀ PALLET (BEMA / E80 GROUP)
   // =========================================================================
   {
     tipo: 'WOODPECKER',
-    label: 'Bema Woodpecker - Controllo Conformità & Integrità Pallet Vuoti',
-    category: 'Ispezione & Controllo Qualità Pallet (E80)',
+    hierarchicalId: 'G3-E80-ISP-01',
+    categoryCode: 'ISP',
+    label: 'Bema Woodpecker / Pallet Control - Controllo Integrità Pallet Vuoti',
+    category: '[ISP] Controllo Integrità & Ispezione Pallet (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_07_CONTROLLO_QUALITA',
     defaultNome: 'Stazione Ispezione Pallet Bema Woodpecker',
     defaultReparto: 'Controllo Qualità & Ingresso Bancali',
     defaultPlcTag: 'DB80.WOODPECKER_INTEGRITY_OK',
@@ -174,8 +235,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'SAGOMA_CHECK',
+    hierarchicalId: 'G3-E80-ISP-02',
+    categoryCode: 'ISP',
     label: 'Stazione Sagoma Check 3D & Pesa Pallet Integrata',
-    category: 'Ispezione & Controllo Qualità Pallet (E80)',
+    category: '[ISP] Controllo Integrità & Ispezione Pallet (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_07_CONTROLLO_QUALITA',
     defaultNome: 'Stazione Sagoma Check 3D e Pesa a Ponte Pallet',
     defaultReparto: 'Verifica Spedizioni & Banchine',
     defaultPlcTag: 'DB85.SAGOMA_PROFILE_3D_OK',
@@ -190,8 +255,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'COLOR_CHECK_VISION',
+    hierarchicalId: 'G3-E80-ISP-03',
+    categoryCode: 'ISP',
     label: 'Sistema Visione Artificiale E80 ColorCheck & OCR Barcode',
-    category: 'Ispezione & Controllo Qualità Pallet (E80)',
+    category: '[ISP] Controllo Integrità & Ispezione Pallet (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_07_CONTROLLO_QUALITA',
     defaultNome: 'Sistema di Visione Industriale ColorCheck E80',
     defaultReparto: 'Controllo Qualità Lotti & Confezionamento',
     defaultPlcTag: 'DB90.COLORCHECK_CAMERA_MATCH',
@@ -209,8 +278,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'RAPTOR',
+    hierarchicalId: 'G3-E80-ETI-01',
+    categoryCode: 'ETI',
     label: 'Bema Raptor - Etichettatrice Robotizzata Pallet GS1-128 / SSCC',
-    category: 'Etichettatura Robotica & Tracciabilità (E80)',
+    category: '[ETI] Etichettatura Robotica & Tracciabilità (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Etichettatrice Robotica Bema Raptor',
     defaultReparto: 'Identificazione Finale & Tracciabilità WMS',
     defaultPlcTag: 'DB140.RAPTOR_LABEL_APPLIED',
@@ -225,8 +298,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'RAPTOR_DUAL_APPLICATOR',
+    hierarchicalId: 'G3-E80-ETI-02',
+    categoryCode: 'ETI',
     label: 'Bema Raptor Dual Applicator - No-Stop con Sdoppiamento Bobina',
-    category: 'Etichettatura Robotica & Tracciabilità (E80)',
+    category: '[ETI] Etichettatura Robotica & Tracciabilità (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_04_FINE_LINEA',
     defaultNome: 'Etichettatrice Robotica Bema Raptor Dual No-Stop',
     defaultReparto: 'Identificazione Finale & Tracciabilità WMS',
     defaultPlcTag: 'DB142.RAPTOR_DUAL_REDUNDANT_OK',
@@ -244,8 +321,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'FLOTTA_LGV',
-    label: 'Flotta Navette LGV/AGV Elettric80 (Controller Centrale Flotta)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    hierarchicalId: 'G3-E80-LGV-01',
+    categoryCode: 'LGV',
+    label: 'Flotta Navette LGV/AGV Elettric80 (Supervisore Flotta)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Supervisore Flotta Navette a Guida Laser LGV',
     defaultReparto: 'Logistica di Fabbrica & Movimentazione',
     defaultPlcTag: 'DB250.LGV_FLEET_CONTROLLER',
@@ -260,8 +341,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_COUNTERBALANCED_CB',
+    hierarchicalId: 'G3-E80-LGV-02',
+    categoryCode: 'LGV',
     label: 'Navetta LGV Contrappesata E80 CB / CB60 (Forche a Sbalzo)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV Contrappesata E80 CB60',
     defaultReparto: 'Corsie di Fabbrica & Baie di Carico',
     defaultPlcTag: 'DB160.LGV_CB60_POSITION_XY',
@@ -277,8 +362,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_REACH_TRUCK',
+    hierarchicalId: 'G3-E80-LGV-03',
+    categoryCode: 'LGV',
     label: 'Navetta LGV Retrattile (Reach Truck E80 - Fino a 14 Metri)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV Retrattile High-Bay Reach Truck',
     defaultReparto: 'Magazzino Scaffalature Verticali (High Bay)',
     defaultPlcTag: 'DB165.LGV_REACH_MAST_ELEVATION',
@@ -293,8 +382,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_VNA_VERY_NARROW',
+    hierarchicalId: 'G3-E80-LGV-04',
+    categoryCode: 'LGV',
     label: 'Navetta LGV per Corsie Strette VNA (Very Narrow Aisle)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV per Corsie Strette E80 VNA',
     defaultReparto: 'Magazzino Intensivo ad Alta Densità',
     defaultPlcTag: 'DB170.LGV_VNA_CORRIDOIO_STATUS',
@@ -309,8 +402,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_DOUBLE_FORKS',
+    hierarchicalId: 'G3-E80-LGV-05',
+    categoryCode: 'LGV',
     label: 'Navetta LGV a Forche Doppie / Quadruple (2 o 4 Pallet Simultanei)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV Multi-Forche E80 Quad-Load',
     defaultReparto: 'Dorsale Principale di Trasporto Fabbrica-Magazzino',
     defaultPlcTag: 'DB175.LGV_MULTI_FORK_LOAD_STATUS',
@@ -325,8 +422,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_CLAMP_ROBOT',
+    hierarchicalId: 'G3-E80-LGV-06',
+    categoryCode: 'LGV',
     label: 'Navetta LGV con Pinza Idraulica per Bobine (Paper & Tissue)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV con Pinza Rotante per Bobine Carta',
     defaultReparto: 'Magazzino Bobine & Converting Tissue',
     defaultPlcTag: 'DB180.LGV_CLAMP_PRESSURE_BAR',
@@ -341,8 +442,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'LGV_CONVEYOR_DECK',
+    hierarchicalId: 'G3-E80-LGV-07',
+    categoryCode: 'LGV',
     label: 'Navetta LGV con Rulliera / Nastro Motorizzato a Bordo',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Navetta LGV Shuttle con Rulliera Motorizzata a Bordo',
     defaultReparto: 'Interscambio Rapido Linea Pallet',
     defaultPlcTag: 'DB185.LGV_CONVEYOR_INTERLOCK',
@@ -356,8 +461,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'AMR_SMART_TROLLEY',
+    hierarchicalId: 'G3-E80-LGV-08',
+    categoryCode: 'LGV',
     label: 'Autonomous Mobile Robot E80 AMR / Smart Trolley (Kitting & Ricambi)',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Robot Mobile Autonomo E80 AMR Smart Trolley',
     defaultReparto: 'Asservimento Linee & Logistica Ricambi',
     defaultPlcTag: 'DB190.AMR_LIDAR_NAVIGATION',
@@ -371,8 +480,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'STAZIONE_FAST_CHARGE',
+    hierarchicalId: 'G3-E80-LGV-09',
+    categoryCode: 'LGV',
     label: 'Stazione di Ricarica Induttiva Rapida Flash-Charge LGV E80',
-    category: 'Veicoli a Guida Laser (LGV / AGV / AMR E80)',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
     defaultNome: 'Stazione di Ricarica Rapida a Induzione LGV',
     defaultReparto: 'Punti di Ricarica Batteria Flotta (Opportunity Charging)',
     defaultPlcTag: 'DB195.FAST_CHARGE_KW_OUTPUT',
@@ -385,15 +498,119 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
       efficienzaRicaricaPct: 96.2
     }
   },
+  {
+    tipo: 'LGV_DRAGON',
+    hierarchicalId: 'G3-E80-LGV-10',
+    categoryCode: 'LGV',
+    label: 'Dragon LGV - Navetta Contrappesata ad Alta Precisione Elettric80',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
+    defaultNome: 'Dragon LGV Elettric80',
+    defaultReparto: 'Movimentazione Linee & Fine Linea',
+    defaultPlcTag: 'DB161.LGV_DRAGON_NAV',
+    associatedNodeKey: 'FLOTTA_LGV',
+    descrizione: 'Veicolo a guida laser E80 serie Dragon per asservimento linee produttive, fine linea Bema e interscambio rapido con baie e magazzini.',
+    defaultTelemetria: {
+      velocitaMs: 1.9,
+      batteriaSoCPct: 91,
+      caricoKg: 1250,
+      temperaturaBmsC: 29.2
+    }
+  },
+  {
+    tipo: 'LGV_EAGLE',
+    hierarchicalId: 'G3-E80-LGV-11',
+    categoryCode: 'LGV',
+    label: 'Eagle LGV - Navetta ad Alta Velocità Multi-Pallet Elettric80',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
+    defaultNome: 'Eagle LGV Elettric80',
+    defaultReparto: 'Dorsali Lunghe & Baie Spedizione',
+    defaultPlcTag: 'DB162.LGV_EAGLE_NAV',
+    associatedNodeKey: 'FLOTTA_LGV',
+    descrizione: 'Veicolo LGV ad alta dinamica progettato per trasferimenti rapidi tra produzione, magazzini intensivi e baie di carico automatico.',
+    defaultTelemetria: {
+      velocitaMs: 2.25,
+      batteriaSoCPct: 88,
+      caricoKg: 2000,
+      temperaturaBmsC: 30.1
+    }
+  },
+  {
+    tipo: 'LGV_ELEPHANT',
+    hierarchicalId: 'G3-E80-LGV-12',
+    categoryCode: 'LGV',
+    label: 'Elephant LGV - Navetta Heavy-Duty Carichi Pesanti & Bobine E80',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
+    defaultNome: 'Elephant LGV Heavy-Duty E80',
+    defaultReparto: 'Movimentazione Heavy-Duty & Paper/Tissue',
+    defaultPlcTag: 'DB163.LGV_ELEPHANT_NAV',
+    associatedNodeKey: 'FLOTTA_LGV',
+    descrizione: 'Navetta laser-guidata ad altissima portata per grandi bobine, carichi multipli pesanti e movimentazione industriale intensiva.',
+    defaultTelemetria: {
+      velocitaMs: 1.65,
+      batteriaSoCPct: 84,
+      caricoKg: 4200,
+      temperaturaBmsC: 31.4
+    }
+  },
+  {
+    tipo: 'LGV_GIRAFFE',
+    hierarchicalId: 'G3-E80-LGV-13',
+    categoryCode: 'LGV',
+    label: 'Giraffe LGV - Navetta High-Bay Grande Altezza Elettric80',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
+    defaultNome: 'Giraffe LGV High-Bay E80',
+    defaultReparto: 'Magazzino Scaffalature Alte (High-Bay)',
+    defaultPlcTag: 'DB164.LGV_GIRAFFE_MAST',
+    associatedNodeKey: 'FLOTTA_LGV',
+    descrizione: 'Veicolo LGV con montante telescopico speciale per prelievo e stoccaggio in quota fino alle massime altezze di corsia.',
+    defaultTelemetria: {
+      altezzaSollevamentoMm: 13200,
+      velocitaMs: 1.75,
+      batteriaSoCPct: 86,
+      temperaturaBmsC: 29.8
+    }
+  },
+  {
+    tipo: 'LGV_FALCON',
+    hierarchicalId: 'G3-E80-LGV-14',
+    categoryCode: 'LGV',
+    label: 'Falcon LGV - Navetta Compatta Rapida & Manovrabilità Stretta E80',
+    category: '[LGV] Veicoli a Guida Laser LGV / AMR (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_02_VEICOLI_MOBILI',
+    defaultNome: 'Falcon LGV Elettric80',
+    defaultReparto: 'Corsie Compatte & Asservimento Macchine',
+    defaultPlcTag: 'DB166.LGV_FALCON_NAV',
+    associatedNodeKey: 'FLOTTA_LGV',
+    descrizione: 'Navetta agile e compatta per raggio di sterzata ridotto in aree di confezionamento e celle robotizzate ad alta densità.',
+    defaultTelemetria: {
+      velocitaMs: 2.1,
+      batteriaSoCPct: 93,
+      caricoKg: 1000,
+      temperaturaBmsC: 28.4
+    }
+  },
 
   // =========================================================================
   // 6. MAGAZZINI AUTOMATICI & ASRS SMARTSTORE E80
   // =========================================================================
   {
     tipo: 'SMARTSTORE',
-    label: 'Magazzino Intensivo SmartStore 3D E80 (Multi-Profondità ASRS)',
-    category: 'Magazzini Automatici & ASRS SmartStore 3D (E80)',
-    defaultNome: 'Magazzino Automatico Intensivo SmartStore 3D',
+    hierarchicalId: 'G3-E80-ASR-01',
+    categoryCode: 'ASR',
+    label: 'Magazzino Intensivo Smart Store 3D E80 (Multi-Profondità ASRS)',
+    category: '[ASR] Magazzini Automatici & Smart Store 3D (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
+    defaultNome: 'Magazzino Automatico Intensivo Smart Store 3D',
     defaultReparto: 'Magazzino Prodotti Finiti ASRS',
     defaultPlcTag: 'DB300.SMARTSTORE_ASRS_STATUS',
     associatedNodeKey: 'SMARTSTORE',
@@ -408,8 +625,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'TRASLOELEVATORE_SMARTSTORE',
+    hierarchicalId: 'G3-E80-ASR-02',
+    categoryCode: 'ASR',
     label: 'Trasloelevatore Stacker Crane E80 per Magazzino High-Bay',
-    category: 'Magazzini Automatici & ASRS SmartStore 3D (E80)',
+    category: '[ASR] Magazzini Automatici & Smart Store 3D (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Trasloelevatore Automatico Stacker Crane E80',
     defaultReparto: 'Corsia Magazzino ASRS',
     defaultPlcTag: 'DB310.CRANE_POS_XYZ',
@@ -424,8 +645,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'SMARTSHUTTLE_SATELLITE',
+    hierarchicalId: 'G3-E80-ASR-03',
+    categoryCode: 'ASR',
     label: 'Satellite Robotico E80 SmartShuttle (Navetta Canale Multi-Deep)',
-    category: 'Magazzini Automatici & ASRS SmartStore 3D (E80)',
+    category: '[ASR] Magazzini Automatici & Smart Store 3D (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Navetta Satellite SmartShuttle per Canali Intensivi',
     defaultReparto: 'Canali di Stoccaggio Profondo ASRS',
     defaultPlcTag: 'DB315.SMARTSHUTTLE_DEEP_LANE',
@@ -439,8 +664,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'MAGAZZINO_GRAVITA_FLOW',
+    hierarchicalId: 'G3-E80-ASR-04',
+    categoryCode: 'ASR',
     label: 'Magazzino Dinamico a Gravità (Flow Rack & Corsie a Rulli FIFO)',
-    category: 'Magazzini Automatici & ASRS SmartStore 3D (E80)',
+    category: '[ASR] Magazzini Automatici & Smart Store 3D (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Polmone Dinamico a Rulli a Gravità Flow-Rack',
     defaultReparto: 'Buffer Spedizione & Polmone Spinta Linea',
     defaultPlcTag: 'DB320.FLOW_RACK_BUFFER_COUNT',
@@ -458,8 +687,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'RULLIERA_MOTORIZZATA',
+    hierarchicalId: 'G3-E80-CNV-01',
+    categoryCode: 'CNV',
     label: 'Rulliera Motorizzata Pallet E80 (Accumulo Zero-Pressure)',
-    category: 'Sistemi di Convogliamento & Smistamento Pallet (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Rulliera Motorizzata Pallet ad Accumulo Zero-Pressure',
     defaultReparto: 'Linea Dorsale di Convogliamento',
     defaultPlcTag: 'DB400.ROLLER_CONVEYOR_RUN',
@@ -474,8 +707,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'CATENARIA_MOTORIZZATA',
+    hierarchicalId: 'G3-E80-CNV-02',
+    categoryCode: 'CNV',
     label: 'Convogliatore a Catene E80 (Trasferimento Trasversale 90°)',
-    category: 'Sistemi di Convogliamento & Smistamento Pallet (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Catenaria Motorizzata a Tre Tracce per Pallet Pesanti',
     defaultReparto: 'Bivi & Smistamento Linee Pallet',
     defaultPlcTag: 'DB405.CHAIN_CONVEYOR_CROSS',
@@ -489,8 +726,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'TAVOLA_ROTANTE',
+    hierarchicalId: 'G3-E80-CNV-03',
+    categoryCode: 'CNV',
     label: 'Tavola Rotante Motorizzata di Smistamento 360° E80',
-    category: 'Sistemi di Convogliamento & Smistamento Pallet (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Tavola Rotante di Smistamento Pallet 360 Gradi',
     defaultReparto: 'Nodi di Incrocio & Cambio Direzione',
     defaultPlcTag: 'DB410.TURNTABLE_ANGLE_DEG',
@@ -504,8 +745,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'NAVETTA_RETTILINEA_RGV',
+    hierarchicalId: 'G3-E80-CNV-04',
+    categoryCode: 'CNV',
     label: 'Navetta su Rotaia RGV (Rail Guided Vehicle ad Altissima Velocità)',
-    category: 'Sistemi di Convogliamento & Smistamento Pallet (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Veicolo Mobile',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Navetta su Rotaia Veloce RGV E80',
     defaultReparto: 'Tunnel di Collegamento Fabbrica - Magazzino',
     defaultPlcTag: 'DB415.RGV_RAIL_SPEED_MS',
@@ -519,8 +764,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'ELEVATORE_VERTICALE_LIFTER',
+    hierarchicalId: 'G3-E80-CNV-05',
+    categoryCode: 'CNV',
     label: 'Elevatore / Discensore Verticale Continuo per Pallet (Lifter Multi-Piano)',
-    category: 'Sistemi di Convogliamento & Smistamento Pallet (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Elevatore Verticale Continuo per Pallet Multi-Piano',
     defaultReparto: 'Collegamento Verticale Soppalchi & Mezzanini',
     defaultPlcTag: 'DB420.VERTICAL_LIFTER_FLOOR',
@@ -539,8 +788,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   // =========================================================================
   {
     tipo: 'BAIA_CARICO',
+    hierarchicalId: 'G3-E80-BAI-01',
+    categoryCode: 'BAI',
     label: 'Baia di Carico / Scarico Merci Intermodale con Banchina Idraulica',
-    category: 'Baie di Carico Automatico Camion (ATLS / YMS E80)',
+    category: '[BAI] Caricamento Camion & Smart Truck Loading (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Baia di Carico Merci e Banchina Idraulica',
     defaultReparto: 'Piazzale Spedizioni & Banchina (YMS)',
     defaultPlcTag: 'DB50.BAY_DOCK_STATUS',
@@ -555,9 +808,13 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'BAIA_CARICO_AUTOMATICO_ATLS',
-    label: 'Baia di Carico Automatico Camion ATLS (Automatic Truck Loading System)',
-    category: 'Baie di Carico Automatico Camion (ATLS / YMS E80)',
-    defaultNome: 'Baia di Carico Automatico Camion ATLS E80',
+    hierarchicalId: 'G3-E80-BAI-02',
+    categoryCode: 'BAI',
+    label: 'Smart Truck Loading / Baia di Carico Automatico Camion ATLS E80',
+    category: '[BAI] Caricamento Camion & Smart Truck Loading (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
+    defaultNome: 'Smart Truck Loading ATLS E80',
     defaultReparto: 'Spedizioni Avanzate ATLS',
     defaultPlcTag: 'DB55.ATLS_TRUCK_LOAD_PCT',
     associatedNodeKey: 'BAIE_INBOUND_OUTBOUND',
@@ -571,8 +828,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'STAZIONE_PESA_A_PONTE',
+    hierarchicalId: 'G3-E80-BAI-03',
+    categoryCode: 'BAI',
     label: 'Stazione Pesa a Ponte Inbound / Outbound con Lettura Targhe OCR',
-    category: 'Baie di Carico Automatico Camion (ATLS / YMS E80)',
+    category: '[BAI] Caricamento Camion & Smart Truck Loading (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Pesa a Ponte Elettronica con Telecamere OCR Targhe',
     defaultReparto: 'Check-In Piazzale & Pesa Doganale (YMS)',
     defaultPlcTag: 'DB60.WEIGHBRIDGE_GROSS_KG',
@@ -587,12 +848,16 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
 
   // =========================================================================
-  // 9. GESTIONE PALLET VUOTI & SISTEMI AUSILIARI
+  // 9. GESTIONE PALLET VUOTI & SISTEMI AUSILIARI + SOFTWARE SM.I.LE80
   // =========================================================================
   {
     tipo: 'DISIMPILATORE_PALLET_VUOTI',
+    hierarchicalId: 'G3-E80-CNV-06',
+    categoryCode: 'CNV',
     label: 'Disimpilatore / Impilatore Automatico per Pallet Vuoti E80',
-    category: 'Gestione Pallet Vuoti & Sistemi Ausiliari (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Disimpilatore Automatico Polmone Pallet Vuoti',
     defaultReparto: 'Alimentazione Pallet Vuoti alle Linee',
     defaultPlcTag: 'DB70.DE_STACKER_LEVEL',
@@ -606,8 +871,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'INVERTITORE_PALLET',
+    hierarchicalId: 'G3-E80-CNV-07',
+    categoryCode: 'CNV',
     label: 'Invertitore / Ribaltatore di Pallet (Scambio Bancale Legno-Plastica)',
-    category: 'Gestione Pallet Vuoti & Sistemi Ausiliari (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Invertitore Automatico di Pallet Industriale',
     defaultReparto: 'Camera Bianca & Trasferimento Pharma/Food',
     defaultPlcTag: 'DB75.PALLET_INVERTER_CYCLE',
@@ -621,8 +890,12 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
   },
   {
     tipo: 'RULLIERA_INBOUND',
+    hierarchicalId: 'G3-E80-CNV-08',
+    categoryCode: 'CNV',
     label: 'Rulliera Inbound Tracciabilità Materie Prime (MIP / e-CMR)',
-    category: 'Gestione Pallet Vuoti & Sistemi Ausiliari (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_03_INTRALOGISTICA',
     defaultNome: 'Rulliera Inbound Controllo Materie Prime',
     defaultReparto: 'Ricevimento Merci & Laboratorio MIP',
     defaultPlcTag: 'DB10.MIP_LOT_VERIFIED',
@@ -635,9 +908,33 @@ export const E80_MACHINERY_CATALOG: E80MachineryDefinition[] = [
     }
   },
   {
+    tipo: 'SMILE80_SOFTWARE',
+    hierarchicalId: 'G3-E80-MES-01',
+    categoryCode: 'MES',
+    label: 'SM.I.LE80 - Software Centrale WMS / WCS / Flotta Integrato E80',
+    category: '[MES] Software Controllo & Supervisione SM.I.LE80 (E80)',
+    nodeType: 'Software',
+    templateCsv: 'TPL_10_CONTROLLO_SW',
+    defaultNome: 'Piattaforma Centrale SM.I.LE80',
+    defaultReparto: 'Control Room & Orchestrazione Fabbrica',
+    defaultPlcTag: 'API.SMILE80_CORE_SUPERVISOR',
+    associatedNodeKey: 'QUALITA_TRACCIABILITA',
+    descrizione: 'Smart Integrated Logistics Software di Elettric80 per coordinamento integrato di linee produttive, robot, fasciatori Bema, ASRS SmartStore, flotta LGV e piazzale.',
+    defaultTelemetria: {
+      missioniAttiveSimultaneo: 84,
+      latenzaOrchestrazioneMs: 14,
+      uptimePct: 99.98,
+      moduliAttivi: 7
+    }
+  },
+  {
     tipo: 'ALTRO',
+    hierarchicalId: 'G3-E80-CNV-09',
+    categoryCode: 'CNV',
     label: 'Altro Macchinario / Nodo Industriale Speciale Elettric80',
-    category: 'Gestione Pallet Vuoti & Sistemi Ausiliari (E80)',
+    category: '[CNV] Convogliatori, Rulliere & Sistemi Ausiliari (E80)',
+    nodeType: 'Macchina Fissa',
+    templateCsv: 'TPL_10_CONTROLLO_SW',
     defaultNome: 'Macchinario Speciale Elettric80',
     defaultReparto: 'Reparto Produzione Personalizzato',
     defaultPlcTag: 'DB99.SPECIAL_NODE_CUSTOM',
@@ -663,89 +960,125 @@ export function getE80MachineryByType(tipo: string): E80MachineryDefinition {
 }
 
 /**
- * Mappa qualsiasi tipo o nome di macchinario a uno degli 8 Macro-Nodi per i 21 calcoli quantistici
+ * Mappa qualsiasi tipo o nome di macchinario a uno dei Macro-Nodi per i 27 calcoli quantistici
  */
 export function mapMachineTipoToNodeKey(tipo: string, nome = ''): PlantNodeType {
   const t = (tipo || '').toUpperCase();
   const n = (nome || '').toLowerCase();
 
   if (
-    t.includes('BEMA') || 
-    t.includes('SILKWORM') || 
-    t.includes('FASCIAT') || 
-    t.includes('BOXMOVE') || 
-    t.includes('CAPPUCC') || 
-    n.includes('bema') || 
+    t.includes('BEMA') ||
+    t.includes('SILKWORM') ||
+    t.includes('FASCIAT') ||
+    t.includes('AVVOLGIT') ||
+    t.includes('BOXMOVE') ||
+    t.includes('CAPPUCC') ||
+    t.includes('-FAS-') ||
+    n.includes('bema') ||
     n.includes('silkworm') ||
-    n.includes('fasciator')
+    n.includes('fasciator') ||
+    n.includes('avvolgitor') ||
+    n.includes('robopac') ||
+    n.includes('helix') ||
+    n.includes('genesis')
   ) {
     return 'BEMA_FASCIATORE';
   }
 
   if (
-    t.startsWith('LGV') || 
-    t.startsWith('AGV') || 
-    t.startsWith('AMR') || 
-    t.includes('FAST_CHARGE') || 
-    t === 'FLOTTA_LGV' || 
-    n.includes('lgv') || 
+    t.startsWith('LGV') ||
+    t.startsWith('AGV') ||
+    t.startsWith('AMR') ||
+    t.includes('FAST_CHARGE') ||
+    t === 'FLOTTA_LGV' ||
+    t.includes('-LGV-') ||
+    t.includes('-AMR-') ||
+    n.includes('lgv') ||
     n.includes('agv') ||
-    n.includes('laser guided')
+    n.includes('amr') ||
+    n.includes('laser guided') ||
+    n.includes('flexley') ||
+    n.includes('arculee')
   ) {
     return 'FLOTTA_LGV';
   }
 
   if (
-    t.includes('SMARTSTORE') || 
-    t.includes('TRASLOELEVATORE') || 
-    t.includes('SHUTTLE') || 
-    t.includes('ASRS') || 
-    t.includes('GRAVITA') || 
-    n.includes('smartstore') || 
+    t.includes('SMARTSTORE') ||
+    t.includes('TRASLOELEVATORE') ||
+    t.includes('SHUTTLE') ||
+    t.includes('ASRS') ||
+    t.includes('GRAVITA') ||
+    t.includes('-ASR-') ||
+    n.includes('smartstore') ||
+    n.includes('smart store') ||
     n.includes('trasloelevatore') ||
-    n.includes('asrs')
+    n.includes('asrs') ||
+    n.includes('autostore') ||
+    n.includes('multishuttle') ||
+    n.includes('adapto')
   ) {
     return 'SMARTSTORE';
   }
 
   if (
-    t.startsWith('BAIA') || 
-    t.includes('ATLS') || 
-    t.includes('PESA') || 
-    n.includes('baia') || 
-    n.includes('dock') || 
+    t.startsWith('BAIA') ||
+    t.includes('ATLS') ||
+    t.includes('PESA') ||
+    t.includes('-BAI-') ||
+    n.includes('baia') ||
+    n.includes('dock') ||
     n.includes('piazzale') ||
-    n.includes('camion')
+    n.includes('camion') ||
+    n.includes('smart truck')
   ) {
     return 'BAIE_INBOUND_OUTBOUND';
   }
 
   if (
-    t.includes('PALLETTIZZ') || 
-    t.includes('ROBOT') || 
-    t.includes('INTERFALDE') || 
-    n.includes('robot') || 
+    t.includes('PALLETTIZZ') ||
+    t.includes('DRAGON_PAL') ||
+    t.includes('ROBOT') ||
+    t.includes('INTERFALDE') ||
+    t.includes('-PAL-') ||
+    t.includes('-ROB-') ||
+    t.includes('-DEL-') ||
+    t.includes('-SCR-') ||
+    t.includes('-COB-') ||
+    n.includes('robot') ||
     n.includes('pallettizz') ||
-    n.includes('depallettizz')
+    n.includes('depallettizz') ||
+    n.includes('cobot') ||
+    n.includes('scara') ||
+    n.includes('delta') ||
+    n.includes('fanuc') ||
+    n.includes('kuka') ||
+    n.includes('yaskawa')
   ) {
     return 'ISOLA_ROBOT';
   }
 
   if (
-    t.includes('WOODPECKER') || 
-    t.includes('SAGOMA') || 
-    t.includes('COLOR_CHECK') || 
-    n.includes('woodpecker') || 
+    t.includes('WOODPECKER') ||
+    t.includes('SAGOMA') ||
+    t.includes('COLOR_CHECK') ||
+    t.includes('-ISP-') ||
+    t.includes('-VIS-') ||
+    n.includes('woodpecker') ||
+    n.includes('pallet control') ||
     n.includes('sagoma') ||
-    n.includes('ispezione')
+    n.includes('ispezione') ||
+    n.includes('cognex') ||
+    n.includes('keyence')
   ) {
     return 'WOODPECKER';
   }
 
   if (
-    t.includes('RAPTOR') || 
-    t.includes('ETICHETT') || 
-    n.includes('raptor') || 
+    t.includes('RAPTOR') ||
+    t.includes('ETICHETT') ||
+    t.includes('-ETI-') ||
+    n.includes('raptor') ||
     n.includes('etichett')
   ) {
     return 'RAPTOR';
@@ -773,6 +1106,13 @@ export function buildMachineAssetFromCatalog(
     reparto: def.defaultReparto,
     plcTag: `${def.defaultPlcTag}_${idxStr}`,
     stato: 'IN_MARCIA',
-    telemetria: { ...def.defaultTelemetria }
+    telemetria: { ...def.defaultTelemetria },
+    encyclopediaId: def.hierarchicalId,
+    manufacturer: 'Elettric80 / Bema (E80 Group)',
+    country: 'Italia',
+    groupId: 'G3',
+    categoryCode: def.categoryCode,
+    nodeType: def.nodeType,
+    templateCsv: def.templateCsv,
   };
 }

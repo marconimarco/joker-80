@@ -1,4 +1,6 @@
 import { QuantumCalculationMeta, FactoryTenant } from '../types/quantum';
+import { extractPlantMachineProfiles, PlantMachineProfile } from './plantNodeCalculations';
+import { UniversalCsvTemplateCode } from './universalCsvTemplates';
 
 export const QUANTUM_CALCULATIONS: QuantumCalculationMeta[] = [
   {
@@ -624,6 +626,195 @@ export const QUANTUM_CALCULATIONS: QuantumCalculationMeta[] = [
       regola: 'Validazione ottica ISO/IEC 15416 con mitigazione del rumore su etichette SSCC/GS1-128.',
       soglieAnomale: 'ATTENZIONE se CLASSE_C, affidabilità < 80% o temp testina > 65 °C; CRITICO se CLASSE_F o affidabilità < 65%'
     }
+  },
+  {
+    id: 22,
+    name: 'Quantum Optimal Control (QOC) - Smart Track Dynamics',
+    category: '4. IoT & Controllo Macchine',
+    technicalModule: 'SDM',
+    subFunction: 'Magnetic Levitation & Linear Mover Control',
+    entanglement: 'FACOLTATIVO',
+    entanglementSymbol: '🔓',
+    hardwareTarget: 'NVIDIA CUDA-Q / QPU Gate-Based',
+    description: 'Controllo dinamico per sistemi a levitazione magnetica e motori lineari (Beckhoff XTS/XPlanar, B&R ACOPOStrak/6D, Rockwell iTRAK, Bosch FLOW6D). Valuta stabilità del gap di levitazione, errore di inseguimento dei mover e termica statore.',
+    inputDescription: 'mover_attivi, velocita_mover_ms, accelerazione_mover_ms2, temp_statore_c, errore_inseguimento_um, gap_levitazione_mm',
+    defaultInputs: {
+      mover_attivi: 24,
+      velocita_mover_ms: 4.0,
+      accelerazione_mover_ms2: 28.5,
+      temp_statore_c: 44.8,
+      errore_inseguimento_um: 12.0,
+      gap_levitazione_mm: 2.5
+    },
+    isCrossCategory: false,
+    crossCategoryDetails: {
+      crossedWith: 'Nessuna (Elaborazione Locale)',
+      modules: 'SDM Smart Track isolato',
+      parametersOrData: 'Errore inseguimento (µm), temperatura statore (°C), gap levitazione (mm) e accelerazione mover'
+    },
+    parameterRules: {
+      modalita: 'COPPIA',
+      regola: 'Errore inseguimento µm accoppiato a temperatura statore °C e gap levitazione mm per evitare derating magnetico.',
+      parametriAccoppiati: ['errore_inseguimento_um', 'temp_statore_c', 'gap_levitazione_mm'],
+      soglieAnomale: 'ATTENZIONE se temp_statore_c > 60 °C o errore_inseguimento_um > 50 µm; CRITICO se temp_statore_c > 75 °C, errore_inseguimento_um > 100 µm o gap_levitazione_mm < 1.0 mm'
+    }
+  },
+  {
+    id: 23,
+    name: 'Quantum Annealing (QAOA) - Processo & Qualità OEM',
+    category: '4. IoT & Controllo Macchine',
+    technicalModule: 'MIP',
+    subFunction: 'CNC, Press, Oven & Extrusion Optimizer',
+    entanglement: 'OBBLIGATORIO',
+    entanglementSymbol: '🔒',
+    hardwareTarget: 'Quantum Annealer / NVIDIA CUDA-Q',
+    description: 'Ottimizzazione termo-meccanica per presse ceramiche/plastica, CNC, forni, estrusori e molini (SACMI, Bühler, Sinumerik). Correla pressione, temperatura di processo e precisione di contorno al tasso di scarto atteso.',
+    inputDescription: 'mandrino_rpm, pressione_pressa_bar, temperatura_processo_c, scostamento_contorno_um, scarti_pct',
+    defaultInputs: {
+      mandrino_rpm: 12000,
+      pressione_pressa_bar: 240.0,
+      temperatura_processo_c: 58.2,
+      scostamento_contorno_um: 2.1,
+      scarti_pct: 0.15
+    },
+    isCrossCategory: true,
+    crossCategoryDetails: {
+      crossedWith: 'Qualità & Controllo Scarti',
+      modules: 'MIP (Produzione OEM) ⟷ Controllo Qualità',
+      parametersOrData: 'Pressione/temperatura macchina OEM ⟷ Scostamento contorno (µm) e tasso scarti (%)'
+    },
+    parameterRules: {
+      modalita: 'MULTI_ENTANGLED',
+      regola: 'Pressione di formatura e temperatura processo intrecciate allo scostamento geometrico e alla percentuale di scarti.',
+      parametriAccoppiati: ['pressione_pressa_bar', 'temperatura_processo_c', 'scarti_pct'],
+      soglieAnomale: 'ATTENZIONE se scarti_pct > 2.0%, temperatura_processo_c > 85 °C o scostamento_contorno_um > 10 µm; CRITICO se scarti_pct > 5.0%, temperatura_processo_c > 110 °C o scostamento_contorno_um > 25 µm'
+    }
+  },
+  {
+    id: 24,
+    name: 'Quantum Harmonic Diagnosis - Fluidi, Pompe & Cavitazione',
+    category: '4. IoT & Controllo Macchine',
+    technicalModule: 'ECS',
+    subFunction: 'Process Fluids, Valves & Cavitation Monitor',
+    entanglement: 'OBBLIGATORIO',
+    entanglementSymbol: '🔒',
+    hardwareTarget: 'NVIDIA CUDA-Q / QPU Gate-Based',
+    description: 'Diagnostica predittiva per pompe, valvole asettiche, circuiti pneumatici e oleodinamici (GEA, Festo, SMC, Bürkert, Parker). Rileva rischio cavitazione, perdite d\'aria compressa e deriva termica dei fluidi di processo.',
+    inputDescription: 'pressione_linea_bar, portata_fluido_l_h, apertura_valvola_pct, temperatura_fluido_c, perdita_aria_nl_min, vibrazione_pompa_g',
+    defaultInputs: {
+      pressione_linea_bar: 6.1,
+      portata_fluido_l_h: 18500,
+      apertura_valvola_pct: 68.0,
+      temperatura_fluido_c: 18.5,
+      perdita_aria_nl_min: 3.4,
+      vibrazione_pompa_g: 0.28
+    },
+    isCrossCategory: false,
+    crossCategoryDetails: {
+      crossedWith: 'Nessuna (Elaborazione Locale)',
+      modules: 'ECS Fluidi & Pneumatica isolato',
+      parametersOrData: 'Pressione linea (bar), portata (l/h), perdita aria (Nl/min) e vibrazione pompa (g)'
+    },
+    parameterRules: {
+      modalita: 'COPPIA',
+      regola: 'Vibrazione pompa g accoppiata a pressione linea bar e temperatura fluido °C per rilevare cavitazione incipiente.',
+      parametriAccoppiati: ['vibrazione_pompa_g', 'pressione_linea_bar', 'temperatura_fluido_c'],
+      soglieAnomale: 'ATTENZIONE se vibrazione_pompa_g > 0.45 g, perdita_aria_nl_min > 15 Nl/min o temperatura_fluido_c > 65 °C; CRITICO se vibrazione_pompa_g > 0.70 g, pressione_linea_bar < 3.5 bar o temperatura_fluido_c > 85 °C'
+    }
+  },
+  {
+    id: 25,
+    name: 'Quantum State Estimation - Strumentazione & Bilancio Massa',
+    category: '1. Inbound & Materie Prime',
+    technicalModule: 'MIP',
+    subFunction: 'Field Instrumentation & Mass Balance Coherence',
+    entanglement: 'OBBLIGATORIO',
+    entanglementSymbol: '🔒',
+    hardwareTarget: 'NVIDIA CUDA-Q / QPU IonQ',
+    description: 'Stima dello stato chimico-fisico e bilancio di massa da misuratori Coriolis, radar livello 80 GHz, trasmettitori pressione e analizzatori pH/conducibilità (Endress+Hauser, VEGA, KROHNE, WIKA).',
+    inputDescription: 'portata_massica_kg_h, livello_serbatoio_pct, pressione_processo_bar, temperatura_processo_c, ph_valore, conducibilita_ms_cm',
+    defaultInputs: {
+      portata_massica_kg_h: 8950,
+      livello_serbatoio_pct: 74.2,
+      pressione_processo_bar: 3.15,
+      temperatura_processo_c: 21.4,
+      ph_valore: 6.85,
+      conducibilita_ms_cm: 1.42
+    },
+    isCrossCategory: true,
+    crossCategoryDetails: {
+      crossedWith: 'Fluidi & Controllo Processo',
+      modules: 'MIP (Strumentazione Campo) ⟷ ECS (Fluidi Processo)',
+      parametersOrData: 'Portata massica e livello serbatoi ⟷ Pressione processo, pH e conducibilità chimico-fisica'
+    },
+    parameterRules: {
+      modalita: 'MULTI_ENTANGLED',
+      regola: 'Portata Coriolis e livello serbatoio correlati a pressione e analitica chimica pH per individuare derive o blocchi linea.',
+      parametriAccoppiati: ['livello_serbatoio_pct', 'pressione_processo_bar', 'ph_valore'],
+      soglieAnomale: 'ATTENZIONE se livello < 15% o > 90%, pH < 5.5 o > 8.5; CRITICO se livello < 5% o > 97%, pressione_processo_bar > 18 bar o pH < 4.5 / > 9.5'
+    }
+  },
+  {
+    id: 26,
+    name: 'Quantum Time-Series Anomaly - Salute PLC, Bus & Rete OT',
+    category: '4. IoT & Controllo Macchine',
+    technicalModule: 'SDM',
+    subFunction: 'PLC/DCS Scan Time, Fieldbus & Cabinet Thermal Health',
+    entanglement: 'OBBLIGATORIO',
+    entanglementSymbol: '🔒',
+    hardwareTarget: 'NVIDIA CUDA-Q / QPU Gate-Based',
+    description: 'Rilevamento anomalie sulle architetture di controllo e rete industriale (Siemens S7/WinCC, Rockwell ControlLogix, Beckhoff TwinCAT, B&R, Schneider, SM.I.LE80). Correla scan time, carico CPU, errori bus e temperatura quadro/IGBT.',
+    inputDescription: 'scan_time_ms, cpu_load_pct, nodi_bus_attivi, errori_bus, temp_quadro_o_igbt_c',
+    defaultInputs: {
+      scan_time_ms: 1.8,
+      cpu_load_pct: 42.0,
+      nodi_bus_attivi: 64,
+      errori_bus: 0,
+      temp_quadro_o_igbt_c: 41.2
+    },
+    isCrossCategory: true,
+    crossCategoryDetails: {
+      crossedWith: 'Linee Fisiche & Microgrid',
+      modules: 'SDM (PLC/DCS/SCADA) ⟷ ECS (Quadri & Drive)',
+      parametersOrData: 'Tempo scansione PLC, carico CPU e errori bus ⟷ Temperatura quadro elettrico e moduli IGBT'
+    },
+    parameterRules: {
+      modalita: 'MULTI_ENTANGLED',
+      regola: 'Latenza ciclica scan time e errori fieldbus accoppiati a carico CPU e temperatura armadio/IGBT.',
+      parametriAccoppiati: ['scan_time_ms', 'cpu_load_pct', 'errori_bus', 'temp_quadro_o_igbt_c'],
+      soglieAnomale: 'ATTENZIONE se scan_time_ms > 10 ms, cpu_load_pct > 75%, errori_bus >= 3 o temp_quadro_o_igbt_c > 55 °C; CRITICO se scan_time_ms > 20 ms, cpu_load_pct > 90%, errori_bus >= 10 o temp_quadro_o_igbt_c > 70 °C'
+    }
+  },
+  {
+    id: 27,
+    name: 'Quantum Cross-Flow Optimizer - Bilanciamento End-to-End Impianto',
+    category: '2. Magazzino & Stoccaggio',
+    technicalModule: 'WMS',
+    subFunction: 'Multi-Vendor Plant OEE & Buffer Flow Equilibrium',
+    entanglement: 'OBBLIGATORIO',
+    entanglementSymbol: '🔒',
+    hardwareTarget: 'Quantum Annealer / NVIDIA CUDA-Q',
+    description: 'Coordinamento end-to-end tra produzione primaria/Smart Track, fluidi di processo, controllo qualità, intralogistica e fine linea per massimizzare l\'OEE globale contenendo scarti e picchi di potenza.',
+    inputDescription: 'oee_impianto_pct, cadenza_pezzi_ora, scarti_pct, potenza_erogata_totale_kw, saturazione_buffer',
+    defaultInputs: {
+      oee_impianto_pct: 91.2,
+      cadenza_pezzi_ora: 1800,
+      scarti_pct: 0.45,
+      potenza_erogata_totale_kw: 88.5,
+      saturazione_buffer: 0.58
+    },
+    isCrossCategory: true,
+    crossCategoryDetails: {
+      crossedWith: 'Tutti i Reparti Tecnologici (TPL_01..TPL_10)',
+      modules: 'WMS (Flusso Globale) ⟷ OEM/Track ⟷ Fluidi/PLC',
+      parametersOrData: 'OEE impianto e cadenza globale ⟷ Scarti qualità, potenza cabina e saturazione buffer intermedio'
+    },
+    parameterRules: {
+      modalita: 'MULTI_ENTANGLED',
+      regola: 'OEE complessivo legato a scarti qualitativi, saturazione buffer e assorbimento energetico multi-reparto.',
+      parametriAccoppiati: ['oee_impianto_pct', 'scarti_pct', 'saturazione_buffer'],
+      soglieAnomale: 'ATTENZIONE se oee_impianto_pct < 80% o scarti_pct > 2.5% o saturazione_buffer >= 0.78; CRITICO se oee_impianto_pct < 65% o scarti_pct > 5.0% o saturazione_buffer >= 0.90'
+    }
   }
 ];
 
@@ -657,3 +848,140 @@ export const CLIENT_TENANTS: FactoryTenant[] = [
     logoColor: '#10b981'
   }
 ];
+
+const CROSS_DEPT_TEMPLATE_GROUPS: Record<number, UniversalCsvTemplateCode[][]> = {
+  1: [
+    ['TPL_06_MACCHINE_OEM', 'TPL_04_FINE_LINEA'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+  ],
+  2: [
+    ['TPL_03_INTRALOGISTICA'],
+    ['TPL_06_MACCHINE_OEM', 'TPL_04_FINE_LINEA', 'TPL_01_ROBOTICA'],
+  ],
+  6: [
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+    ['TPL_02_VEICOLI_MOBILI'],
+  ],
+  9: [
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+    ['TPL_02_VEICOLI_MOBILI'],
+  ],
+  12: [
+    ['TPL_06_MACCHINE_OEM', 'TPL_04_FINE_LINEA', 'TPL_01_ROBOTICA'],
+    ['TPL_02_VEICOLI_MOBILI'],
+    ['TPL_03_INTRALOGISTICA'],
+  ],
+  13: [
+    ['TPL_06_MACCHINE_OEM', 'TPL_04_FINE_LINEA'],
+    ['TPL_02_VEICOLI_MOBILI'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+  ],
+  16: [
+    ['TPL_02_VEICOLI_MOBILI', 'TPL_05_SMART_TRACK'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_04_FINE_LINEA', 'TPL_06_MACCHINE_OEM'],
+  ],
+  17: [
+    ['TPL_02_VEICOLI_MOBILI'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+    ['TPL_10_CONTROLLO_SW', 'TPL_09_STRUMENTAZIONE'],
+  ],
+  18: [
+    ['TPL_01_ROBOTICA'],
+    ['TPL_04_FINE_LINEA', 'TPL_06_MACCHINE_OEM', 'TPL_07_CONTROLLO_QUALITA'],
+  ],
+  19: [
+    ['TPL_02_VEICOLI_MOBILI'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_05_SMART_TRACK'],
+    ['TPL_06_MACCHINE_OEM', 'TPL_10_CONTROLLO_SW'],
+  ],
+  23: [
+    ['TPL_06_MACCHINE_OEM'],
+    ['TPL_07_CONTROLLO_QUALITA', 'TPL_09_STRUMENTAZIONE', 'TPL_04_FINE_LINEA'],
+  ],
+  25: [
+    ['TPL_09_STRUMENTAZIONE'],
+    ['TPL_08_FLUIDI_PROCESSO', 'TPL_06_MACCHINE_OEM'],
+  ],
+  26: [
+    ['TPL_10_CONTROLLO_SW'],
+    ['TPL_05_SMART_TRACK', 'TPL_06_MACCHINE_OEM', 'TPL_04_FINE_LINEA'],
+  ],
+  27: [
+    ['TPL_06_MACCHINE_OEM', 'TPL_05_SMART_TRACK', 'TPL_08_FLUIDI_PROCESSO'],
+    ['TPL_03_INTRALOGISTICA', 'TPL_02_VEICOLI_MOBILI'],
+    ['TPL_04_FINE_LINEA', 'TPL_07_CONTROLLO_QUALITA', 'TPL_10_CONTROLLO_SW'],
+  ],
+};
+
+function shortenManufacturer(raw?: string): string {
+  const s = String(raw || '').trim();
+  if (!s || s.toLowerCase().includes('standard')) return '';
+  if (s.toLowerCase().includes('elettric80') || s.toLowerCase().includes('e80')) return 'E80';
+  return s.split(/[/(]/)[0].trim().split(/\s+/)[0];
+}
+
+function formatCrossNodeLabel(p: PlantMachineProfile): string {
+  const shortTpl = p.templateCode.slice(0, 6);
+  const vendor = shortenManufacturer(p.manufacturer);
+  const cleanName = p.nome.trim();
+  const hasVendor =
+    !vendor ||
+    cleanName.toLowerCase().includes(vendor.toLowerCase()) ||
+    (vendor === 'E80' && cleanName.toLowerCase().includes('elettric80'));
+  const base = hasVendor ? cleanName : `${cleanName} ${vendor}`;
+  return `${base} [${shortTpl}]`;
+}
+
+/**
+ * Resolves dynamic cross-department labels from the active plant's real encyclopedia nodes.
+ * Falls back cleanly to static legacy module codes (e.g., MIP ⟷ WMS, ECS ⟷ WMS) when absent.
+ */
+export function resolveDynamicCrossCategoryDetails(
+  calc: QuantumCalculationMeta,
+  tenant?: FactoryTenant
+): NonNullable<QuantumCalculationMeta['crossCategoryDetails']> {
+  const fallback: NonNullable<QuantumCalculationMeta['crossCategoryDetails']> =
+    calc.crossCategoryDetails || {
+      crossedWith: 'Nessuna (Elaborazione Locale)',
+      modules: `${calc.technicalModule} isolato`,
+      parametersOrData: calc.description,
+    };
+
+  if (!calc.isCrossCategory || !tenant) {
+    return fallback;
+  }
+
+  const profiles = extractPlantMachineProfiles(tenant);
+  if (profiles.length === 0) {
+    return fallback;
+  }
+
+  const groups = CROSS_DEPT_TEMPLATE_GROUPS[calc.id];
+  if (!groups) {
+    return fallback;
+  }
+
+  const labels: string[] = [];
+  const usedIds = new Set<string>();
+  for (const tplGroup of groups) {
+    const match = profiles.find(
+      p => tplGroup.includes(p.templateCode) && !usedIds.has(p.id)
+    );
+    if (match) {
+      usedIds.add(match.id);
+      labels.push(formatCrossNodeLabel(match));
+    }
+  }
+
+  const uniqueLabels = Array.from(new Set(labels));
+  if (uniqueLabels.length < 2) {
+    return fallback;
+  }
+
+  return {
+    crossedWith: uniqueLabels.slice(1).join(' ⇄ '),
+    modules: uniqueLabels.join(' ⇄ '),
+    parametersOrData: `Correlazione dinamica impianto: ${uniqueLabels.join(' ⇄ ')} (base: ${fallback.parametersOrData})`,
+  };
+}
+

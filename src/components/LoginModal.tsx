@@ -107,7 +107,7 @@ export const LoginModal: React.FC<Props> = ({ onLoginSuccess, onLockPreAccess })
               </button>
             )}
             <span className="text-[10px] sm:text-[11px] font-mono text-emerald-400 bg-emerald-500/10 border border-emerald-500/30 px-1.5 sm:px-2 py-0.5 sm:py-1 rounded-lg">
-              21 CUDA-Q
+              27 CUDA-Q
             </span>
           </div>
         </div>

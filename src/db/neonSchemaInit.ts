@@ -49,7 +49,25 @@ const NEON_BOOTSTRAP_STATEMENTS = [
   `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "payload_hash" text`,
   `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "alerted_params_json" jsonb`,
   `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "summary_stats_json" jsonb`,
+  `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "encyclopedia_id" text`,
+  `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "template_code" text`,
+  `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "machine_instance_id" text`,
+  `ALTER TABLE "telemetry_records" ADD COLUMN IF NOT EXISTS "universal_metrics_json" jsonb`,
   `CREATE INDEX IF NOT EXISTS "idx_telemetry_plant_epoch" ON "telemetry_records" ("stabilimento_id", "timestamp_epoch")`,
+  `CREATE INDEX IF NOT EXISTS "idx_telemetry_enc_id" ON "telemetry_records" ("encyclopedia_id")`,
+  `CREATE TABLE IF NOT EXISTS "plants" (
+    "id" text PRIMARY KEY NOT NULL,
+    "nome" text NOT NULL,
+    "azienda" text NOT NULL,
+    "numero_stabilimento" integer NOT NULL DEFAULT 1,
+    "sito" text,
+    "endpoint" text,
+    "plc_ip" text,
+    "topology_json" jsonb,
+    "created_at" timestamp DEFAULT now(),
+    "updated_at" timestamp DEFAULT now()
+  )`,
+  `CREATE INDEX IF NOT EXISTS "idx_plants_azienda" ON "plants" ("azienda")`,
   `CREATE TABLE IF NOT EXISTS "weekly_reports" (
     "id" text PRIMARY KEY NOT NULL,
     "stabilimento_id" text NOT NULL,
@@ -83,9 +101,11 @@ const NEON_BOOTSTRAP_STATEMENTS = [
     "file_names" jsonb,
     "param_count" integer NOT NULL DEFAULT 0,
     "inputs_json" jsonb NOT NULL,
+    "machine_overrides_json" jsonb,
     "created_at" timestamp DEFAULT now(),
     "updated_at" timestamp DEFAULT now()
   )`,
+  `ALTER TABLE "plant_overrides" ADD COLUMN IF NOT EXISTS "machine_overrides_json" jsonb`,
 ];
 
 /**

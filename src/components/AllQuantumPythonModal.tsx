@@ -421,7 +421,7 @@ ${sections}
             </button>
           </div>
 
-          {/* Scope Selector: Plant Only vs All 21 */}
+          {/* Scope Selector: Plant Only vs All 27 */}
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-slate-400 text-[11px]">Ambito calcoli:</span>
             <div className="flex items-center bg-slate-950 p-1 rounded-xl border border-slate-800">
@@ -445,7 +445,7 @@ ${sections}
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Tutti i 21 Calcoli (21)
+                Tutti i 27 Calcoli (27)
               </button>
             </div>
 

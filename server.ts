@@ -37,9 +37,17 @@ import {
   buildLinuxServiceContent,
   buildMacInstallContent,
   buildMacPlistContent,
+  buildPlantMachinesManifest,
+  buildPlantMachinesManifestJson,
   buildPythonDaemonSource,
   buildWindowsBatContent,
 } from './src/utils/daemonScriptBuilder.ts';
+import {
+  getRegisteredPlantById,
+  listRegisteredPlants,
+  listRegisteredPlantsFromDiskSync,
+  upsertRegisteredPlants,
+} from './src/db/plants.ts';
 import { runWeeklyClosureForPlant, startWeeklyReportScheduler } from './server/weeklyReportService.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 
@@ -410,6 +418,91 @@ async function startServer() {
     };
   }
 
+  async function resolvePlantMetaAsync(
+    rawPlantId?: string,
+    rawPlantName?: string
+  ): Promise<{ id: string; nome: string; azienda: string; topologyJson?: Record<string, any> | null }> {
+    const cleanId = String(rawPlantId || '').trim().toLowerCase().replace(/_/g, '-');
+    if (cleanId) {
+      const byId = await getRegisteredPlantById(cleanId);
+      if (byId) {
+        return {
+          id: byId.id,
+          nome: byId.nome,
+          azienda: byId.azienda,
+          topologyJson: byId.topologyJson || null,
+        };
+      }
+    }
+    const allPlants = await listRegisteredPlants();
+    const cleanName = String(rawPlantName || '').trim().toLowerCase();
+    if (cleanName) {
+      const byName = allPlants.find(p => p.nome.toLowerCase() === cleanName || cleanName.includes(p.id));
+      if (byName) {
+        return {
+          id: byName.id,
+          nome: byName.nome,
+          azienda: byName.azienda,
+          topologyJson: byName.topologyJson || null,
+        };
+      }
+    }
+    const fallback = resolveCanonicalPlantMeta(rawPlantId, rawPlantName);
+    const seedReg = allPlants.find(p => p.id === fallback.id);
+    return {
+      ...fallback,
+      topologyJson: seedReg?.topologyJson || null,
+    };
+  }
+
+  // Dynamic Plants Registry & Multi-Manufacturer Manifest API
+  app.get('/api/plants', async (_req: Request, res: Response) => {
+    try {
+      const registered = await listRegisteredPlants();
+      return res.json({ success: true, plants: registered });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore lettura stabilimenti' });
+    }
+  });
+
+  app.post('/api/plants/sync', async (req: Request, res: Response) => {
+    try {
+      const incoming = Array.isArray(req.body?.plants)
+        ? req.body.plants
+        : req.body?.plant
+          ? [req.body.plant]
+          : [];
+      if (incoming.length === 0) {
+        const current = await listRegisteredPlants();
+        return res.json({ success: true, count: current.length, plants: current });
+      }
+      const synced = await upsertRegisteredPlants(incoming);
+      return res.json({ success: true, count: synced.length, plants: synced });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore sincronizzazione stabilimenti' });
+    }
+  });
+
+  app.get('/api/daemon/manifest', async (req: Request, res: Response) => {
+    try {
+      const plantId = String(req.query.plantId || 'barilla').trim();
+      const gwHeader = req.headers['x-industrial-gateway-key'] as string | undefined;
+      if (gwHeader && !isAuthorizedGatewayKey(plantId, gwHeader)) {
+        return res.status(401).json({ success: false, error: 'Chiave gateway non autorizzata.' });
+      }
+      const meta = await resolvePlantMetaAsync(plantId);
+      const manifest = buildPlantMachinesManifest({
+        id: meta.id,
+        nome: meta.nome,
+        azienda: meta.azienda,
+        plantTopology: (meta.topologyJson || undefined) as any,
+      });
+      return res.json({ success: true, ...manifest });
+    } catch (err: any) {
+      return res.status(500).json({ success: false, error: err?.message || 'Errore generazione manifest' });
+    }
+  });
+
   interface DaemonPlantCacheEntry {
     receivedAtEpoch: number;
     receivedAt: string;
@@ -427,9 +520,27 @@ async function startServer() {
   function extractDaemonCalcInputs(record: any, payload: any): {
     extracted: Record<string, any>;
     csvDetectedFormats: string[];
+    extractedByMachine: Record<string, any>;
+    detectedTemplateCode?: string;
+    detectedEncyclopediaId?: string;
+    detectedMachineInstanceId?: string;
+    universalMetrics?: Record<string, any>;
   } {
     const extracted: Record<string, any> = {};
     const csvDetectedFormats: string[] = [];
+    const extractedByMachine: Record<string, any> = {};
+    let detectedTemplateCode: string | undefined =
+      typeof payload?.templateCode === 'string' && payload.templateCode.trim()
+        ? payload.templateCode.trim()
+        : undefined;
+    let detectedEncyclopediaId: string | undefined =
+      typeof payload?.encyclopediaId === 'string' && payload.encyclopediaId.trim()
+        ? payload.encyclopediaId.trim()
+        : undefined;
+    let detectedMachineInstanceId: string | undefined =
+      typeof payload?.machineInstanceId === 'string' && payload.machineInstanceId.trim()
+        ? payload.machineInstanceId.trim()
+        : undefined;
 
     const mergeClean = (obj: Record<string, any> | undefined | null) => {
       if (!obj || typeof obj !== 'object') return;
@@ -441,22 +552,44 @@ async function startServer() {
       }
     };
 
+    const mergeMachineBucket = (mKey: string, bucket: any) => {
+      if (!bucket || typeof bucket !== 'object') return;
+      const prev = extractedByMachine[mKey] || {};
+      extractedByMachine[mKey] = {
+        ...prev,
+        ...bucket,
+        metrics: {
+          ...(prev.metrics || {}),
+          ...(bucket.metrics && typeof bucket.metrics === 'object' ? bucket.metrics : {}),
+        },
+      };
+      if (!detectedEncyclopediaId && bucket.encyclopediaId) {
+        detectedEncyclopediaId = String(bucket.encyclopediaId);
+      }
+      if (!detectedTemplateCode && bucket.templateCode) {
+        detectedTemplateCode = String(bucket.templateCode);
+      }
+      if (!detectedMachineInstanceId && (bucket.machineInstanceId || mKey)) {
+        detectedMachineInstanceId = String(bucket.machineInstanceId || mKey);
+      }
+    };
+
     // 1. Parse raw CSV files first to extract inputs, then merge JSON + CSV so real CSV values never get clobbered by defaults
     const csvExtractedAll: Record<string, any> = {};
-    const csvEntries: string[] = [];
+    const csvEntries: Array<{ content: string; name?: string }> = [];
     if (typeof payload?.csvContent === 'string' && payload.csvContent.trim()) {
-      csvEntries.push(payload.csvContent);
+      csvEntries.push({ content: payload.csvContent, name: payload.csvFileName });
     }
     if (Array.isArray(payload?.csvFiles)) {
       for (const item of payload.csvFiles) {
         if (item && typeof item.content === 'string' && item.content.trim()) {
-          csvEntries.push(item.content);
+          csvEntries.push({ content: item.content, name: item.name || item.fileName });
         }
       }
     }
-    for (const csvText of csvEntries) {
+    for (const item of csvEntries) {
       try {
-        const parsed = parsePlantCsvContent(csvText);
+        const parsed = parsePlantCsvContent(item.content, undefined, undefined, undefined, item.name);
         if (parsed?.extractedInputs) {
           for (const [k, v] of Object.entries(parsed.extractedInputs)) {
             const norm = parseFlexibleInput(v, k);
@@ -466,8 +599,22 @@ async function startServer() {
           }
           csvDetectedFormats.push(parsed.detectedFormat);
         }
+        if (parsed?.detectedUniversalTemplate && !detectedTemplateCode) {
+          detectedTemplateCode = parsed.detectedUniversalTemplate;
+        }
+        if (parsed?.extractedByMachine && typeof parsed.extractedByMachine === 'object') {
+          for (const [mKey, bucket] of Object.entries(parsed.extractedByMachine)) {
+            mergeMachineBucket(mKey, bucket);
+          }
+        }
       } catch (err) {
         console.warn('[Daemon CSV Parse Warning]', (err as any)?.message || err);
+      }
+    }
+
+    if (payload?.extractedByMachine && typeof payload.extractedByMachine === 'object') {
+      for (const [mKey, bucket] of Object.entries(payload.extractedByMachine)) {
+        mergeMachineBucket(mKey, bucket);
       }
     }
 
@@ -525,7 +672,27 @@ async function startServer() {
     }
     mergeClean(payload?.extractedInputs);
 
-    return { extracted, csvDetectedFormats };
+    const payloadUniv =
+      payload?.universalMetrics && typeof payload.universalMetrics === 'object'
+        ? payload.universalMetrics
+        : undefined;
+    const universalMetrics =
+      Object.keys(extractedByMachine).length > 0 || payloadUniv
+        ? {
+            ...(payloadUniv || {}),
+            ...(Object.keys(extractedByMachine).length > 0 ? { machines: extractedByMachine } : {}),
+          }
+        : undefined;
+
+    return {
+      extracted,
+      csvDetectedFormats,
+      extractedByMachine,
+      detectedTemplateCode,
+      detectedEncyclopediaId,
+      detectedMachineInstanceId,
+      universalMetrics,
+    };
   }
 
   async function persistDaemonHistoryRecord(
@@ -656,6 +823,10 @@ async function startServer() {
       payloadHash: record.payloadHash,
       alertedParams: record.alertedParams,
       summaryStats: record.summaryStats,
+      encyclopediaId: record.encyclopediaId || undefined,
+      templateCode: record.templateCode || undefined,
+      machineInstanceId: record.machineInstanceId || undefined,
+      universalMetrics: record.universalMetrics || undefined,
       indiceSaluteGlobale: health,
       oee,
       criticiCount: isSelectiveAlert ? Math.max(1, criticiCount) : criticiCount,
@@ -1069,7 +1240,7 @@ async function startServer() {
       const nodeMeta = payload.nodeMetadata || {};
       const detectedPlantId = nodeMeta.plantId || payload.plantId;
       const detectedPlantName = nodeMeta.plantName || payload.plantName;
-      const plantMeta = resolveCanonicalPlantMeta(
+      const plantMeta = await resolvePlantMetaAsync(
         detectedPlantId || activeGatewayClient?.plantId,
         detectedPlantName || activeGatewayClient?.plantName
       );
@@ -1171,7 +1342,7 @@ async function startServer() {
         (Array.isArray(payload.csvFiles) && payload.csvFiles.length > 0);
 
       const recordId = `pkt-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-      const record = {
+      const record: any = {
         id: recordId,
         receivedAt: now,
         clientIp,
@@ -1187,9 +1358,13 @@ async function startServer() {
         plantName: detectedPlantName || plantMeta.nome,
         spoolPath: detectedSpool || activeGatewayClient?.spoolPath,
         networkSharePath: detectedNetworkShare || activeGatewayClient?.networkSharePath,
-        macchinarioId: payload.macchinarioId || payload.id || 'bema-silkworm-01',
+        macchinarioId: payload.macchinarioId || payload.machineInstanceId || payload.id || 'bema-silkworm-01',
         nomeMacchinario: payload.nome || payload.nomeMacchinario || (payload.info ? `Nodo M2M (${detectedHostname})` : 'Fasciatore Robotico BEMA Silkworm'),
         tipoMacchina: payload.tipo || payload.tipoMacchina || 'SM.I.LE80_M2M_NODE',
+        encyclopediaId: payload.encyclopediaId || undefined,
+        templateCode: payload.templateCode || undefined,
+        machineInstanceId: payload.machineInstanceId || payload.macchinarioId || undefined,
+        universalMetrics: payload.universalMetrics || undefined,
         stato: packetType === 'ALERT_5S' ? 'ALLARME' : (payload.status || payload.stato || 'IN_MARCIA'),
         parametri: payload.parametri || (hasCsvPayload ? {} : {}),
         lgv: payload.lgv,
@@ -1209,7 +1384,21 @@ async function startServer() {
 
       // Selective ALERT_5S merges only the alerted keys on top of existing plant inputs!
       const prevDaemonEntry = latestDaemonByPlant.get(plantMeta.id);
-      const { extracted: freshInputs, csvDetectedFormats } = extractDaemonCalcInputs(record, payload);
+      const {
+        extracted: freshInputs,
+        csvDetectedFormats,
+        extractedByMachine,
+        detectedTemplateCode,
+        detectedEncyclopediaId,
+        detectedMachineInstanceId,
+        universalMetrics,
+      } = extractDaemonCalcInputs(record, payload);
+
+      if (!record.templateCode && detectedTemplateCode) record.templateCode = detectedTemplateCode;
+      if (!record.encyclopediaId && detectedEncyclopediaId) record.encyclopediaId = detectedEncyclopediaId;
+      if (!record.machineInstanceId && detectedMachineInstanceId) record.machineInstanceId = detectedMachineInstanceId;
+      if (universalMetrics) record.universalMetrics = universalMetrics;
+
       const mergedDaemonInputs: Record<string, any> = {
         ...(prevDaemonEntry?.inputs || {}),
         ...freshInputs
@@ -1240,7 +1429,7 @@ async function startServer() {
         payload
       );
 
-      if (Object.keys(mergedDaemonInputs).length > 0) {
+      if (Object.keys(mergedDaemonInputs).length > 0 || Object.keys(extractedByMachine).length > 0) {
         upsertPlantOverrideSql({
           ownerUid: 'daemon_gateway',
           userId: null,
@@ -1248,6 +1437,7 @@ async function startServer() {
           sourceLabel: dataSourceLabel,
           fileNames: [],
           inputsMap: mergedDaemonInputs,
+          machineOverrides: Object.keys(extractedByMachine).length > 0 ? extractedByMachine : undefined,
         }).catch((err) => {
           console.warn('[Cloud SQL Daemon Override Warning]', err?.message || err);
         });
@@ -1296,7 +1486,7 @@ async function startServer() {
   });
 
   // 5. Get Latest Ingested Telemetry Packets & Hardware PC Gateway Connection Status
-  app.get('/api/telemetry/latest', (req: Request, res: Response) => {
+  app.get('/api/telemetry/latest', async (req: Request, res: Response) => {
     const now = Date.now();
     const timeoutThreshold = Math.max(60000, telemetryConfig.normalSummaryIntervalMinutes * 60 * 1000 + 60000);
     const isOnline = activeGatewayClient
@@ -1307,7 +1497,7 @@ async function startServer() {
     const browserPackets = ingestedTelemetryLog.filter(p => !p.isPhysicalPC);
 
     const reqStabilimentoId = req.query.stabilimentoId as string | undefined;
-    const plantMeta = reqStabilimentoId ? resolveCanonicalPlantMeta(reqStabilimentoId) : null;
+    const plantMeta = reqStabilimentoId ? await resolvePlantMetaAsync(reqStabilimentoId) : null;
     const plantDaemon = plantMeta
       ? latestDaemonByPlant.get(plantMeta.id) || null
       : null;
@@ -1700,7 +1890,7 @@ async function startServer() {
         return res.status(401).json({ success: false, error: 'Utente non autenticato' });
       }
       const stabilimentoId = String(req.params.stabilimentoId || 'barilla');
-      const { sourceLabel, fileNames, inputsMap } = req.body || {};
+      const { sourceLabel, fileNames, inputsMap, machineOverrides } = req.body || {};
       const dbUser = await getOrCreateUser(uid, req.user?.email || '');
       await upsertPlantOverrideSql({
         ownerUid: uid,
@@ -1709,6 +1899,7 @@ async function startServer() {
         sourceLabel: typeof sourceLabel === 'string' ? sourceLabel : 'CSV Impianto',
         fileNames: Array.isArray(fileNames) ? fileNames : [],
         inputsMap: inputsMap && typeof inputsMap === 'object' ? inputsMap : {},
+        machineOverrides: machineOverrides && typeof machineOverrides === 'object' ? machineOverrides : undefined,
       });
       return res.json({ success: true });
     } catch (err: any) {
@@ -1802,7 +1993,7 @@ async function startServer() {
       }
 
       const rawPlantId = String(req.body?.stabilimentoId || 'barilla').trim();
-      const plantMeta = resolveCanonicalPlantMeta(rawPlantId, req.body?.stabilimentoNome);
+      const plantMeta = await resolvePlantMetaAsync(rawPlantId, req.body?.stabilimentoNome);
       const reqRecipients = sanitizeEmailList(req.body?.recipients);
       const cfgRecipients = sanitizeEmailList(telemetryConfig.weeklyReport?.recipientsByPlant?.[plantMeta.id]);
       const recipients = reqRecipients.length > 0 ? reqRecipients : cfgRecipients;
@@ -1851,7 +2042,7 @@ async function startServer() {
   });
 
   // 5c. Multi-OS Daemon Script Downloads (Fixed 5s local check + Selective 5s alert + >= 20m summary)
-  app.get('/api/daemon/download/:target', (req: Request, res: Response) => {
+  app.get('/api/daemon/download/:target', async (req: Request, res: Response) => {
     const target = req.params.target;
 
     let origin = '';
@@ -1886,13 +2077,28 @@ async function startServer() {
     const reqGatewayKey = (req.query.gatewayKey as string) || (req.query.userKey as string) || 'JOKER80-NIS2-PEDRIGNANO-GW-2026';
     const plantId = (req.query.plantId as string) || 'barilla';
     const plantName = (req.query.plantName as string) || 'Barilla - Stabilimento Pedrignano';
+    const plantMeta = await resolvePlantMetaAsync(plantId, plantName);
+    const manifestJson = buildPlantMachinesManifestJson({
+      id: plantMeta.id,
+      nome: plantName || plantMeta.nome,
+      azienda: plantMeta.azienda,
+      plantTopology: (plantMeta.topologyJson || undefined) as any,
+    });
     const bundleParams = {
       serverOrigin: origin,
       gatewayKey: reqGatewayKey,
-      plantId,
-      plantName,
+      plantId: plantMeta.id,
+      plantName: plantName || plantMeta.nome,
+      azienda: plantMeta.azienda,
       policy: telemetryConfig,
+      manifestJson,
     };
+
+    if (target === 'manifest') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', 'attachment; filename="plant_machines_manifest.json"');
+      return res.send(manifestJson);
+    }
 
     if (target === 'linux-service') {
       res.setHeader('Content-Type', 'text/plain; charset=utf-8');
@@ -1945,6 +2151,11 @@ async function startServer() {
       const uniq = new Map<string, { id: string; nome: string; azienda: string }>();
       for (const p of Object.values(CANONICAL_PLANTS)) {
         if (!uniq.has(p.id)) uniq.set(p.id, p);
+      }
+      for (const rp of listRegisteredPlantsFromDiskSync()) {
+        if (!uniq.has(rp.id)) {
+          uniq.set(rp.id, { id: rp.id, nome: rp.nome, azienda: rp.azienda });
+        }
       }
       return Array.from(uniq.values());
     },

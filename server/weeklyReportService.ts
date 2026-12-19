@@ -138,20 +138,42 @@ export function generateWeeklyCertifiedPdfBuffer(
 
       for (let i = 0; i < rows.length; i++) {
         const m = rows[i];
-        if (y > 680) {
+        const hasMeta = Boolean(m.encyclopediaId || m.templateCode);
+        const uEntries = m.universalSummary ? Object.entries(m.universalSummary).slice(0, 3) : [];
+        const rowHeight = hasMeta || uEntries.length > 0 ? 29 : 20;
+
+        if (y + rowHeight > 690) {
           doc.addPage();
           y = 48;
         }
         if (i % 2 === 0) {
-          doc.rect(42, y, 511, 20).fill('#f1f5f9');
+          doc.rect(42, y, 511, rowHeight).fill('#f1f5f9');
         }
         doc.fillColor('#0f172a').font('Helvetica').fontSize(8.5);
-        doc.text(String(m.nome).slice(0, 34), 48, y + 6, { width: 175 });
-        doc.text(`${m.avgVibG} / ${m.peakVibG}`, 228, y + 6, { width: 78 });
-        doc.text(`${m.avgTempC} / ${m.peakTempC}`, 310, y + 6, { width: 85 });
-        doc.text(`${m.avgRpm} / ${m.peakRpm}`, 400, y + 6, { width: 78 });
-        doc.text(`${m.alarmHits}`, 486, y + 6, { width: 60 });
-        y += 20;
+        doc.text(String(m.nome).slice(0, 34), 48, y + 5, { width: 175 });
+
+        const vibText = m.avgVibG > 0 || m.peakVibG > 0 ? `${m.avgVibG} / ${m.peakVibG}` : '—';
+        const tempText = m.avgTempC > 0 || m.peakTempC > 0 ? `${m.avgTempC} / ${m.peakTempC}` : '—';
+        const rpmText = m.avgRpm > 0 || m.peakRpm > 0 ? `${m.avgRpm} / ${m.peakRpm}` : '—';
+
+        doc.text(vibText, 228, y + 5, { width: 78 });
+        doc.text(tempText, 310, y + 5, { width: 85 });
+        doc.text(rpmText, 400, y + 5, { width: 78 });
+        doc.text(`${m.alarmHits}`, 486, y + 5, { width: 60 });
+
+        if (hasMeta) {
+          doc.fillColor('#475569').font('Helvetica').fontSize(7);
+          const metaLabel = [m.encyclopediaId || m.machineInstanceId, m.templateCode].filter(Boolean).join(' · ');
+          doc.text(metaLabel.slice(0, 42), 48, y + 16, { width: 175 });
+        }
+        if (uEntries.length > 0) {
+          doc.fillColor('#0e7490').font('Helvetica').fontSize(7);
+          const uText = uEntries
+            .map(([k, val]) => `${k}: ${val.avg} (max ${val.max})`)
+            .join('  |  ');
+          doc.text(uText.slice(0, 72), 228, y + 16, { width: 318 });
+        }
+        y += rowHeight;
       }
 
       y += 20;

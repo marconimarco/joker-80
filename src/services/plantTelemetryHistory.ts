@@ -50,6 +50,10 @@ export interface PlantTelemetryRecord {
   potenzaAssorbitaKw: number;
   macchinari: Record<string, MachineTelemetrySnapshot>;
   calcoli: CalculationTelemetrySnapshot[];
+  encyclopediaId?: string;
+  templateCode?: string;
+  machineInstanceId?: string;
+  universalMetrics?: Record<string, any>;
 }
 
 const STORAGE_KEY_HISTORY = 'joker80_telemetry_history_records_v2';
@@ -234,6 +238,10 @@ export class PlantTelemetryHistoryService {
       baieRitardo?: number;
       potenzaKw?: number;
       throughputPalletOra?: number;
+      encyclopediaId?: string;
+      templateCode?: string;
+      machineInstanceId?: string;
+      universalMetrics?: Record<string, any>;
     }
   ): PlantTelemetryRecord {
     const all = this.getHistoryRecords();
@@ -405,7 +413,13 @@ export class PlantTelemetryHistoryService {
       throughputPalletOra: throughputVal,
       potenzaAssorbitaKw: potenzaVal,
       macchinari,
-      calcoli
+      calcoli,
+      ...(customMetrics?.encyclopediaId ? { encyclopediaId: customMetrics.encyclopediaId } : {}),
+      ...(customMetrics?.templateCode ? { templateCode: customMetrics.templateCode } : {}),
+      ...(customMetrics?.machineInstanceId ? { machineInstanceId: customMetrics.machineInstanceId } : {}),
+      ...(customMetrics?.universalMetrics && Object.keys(customMetrics.universalMetrics).length > 0
+        ? { universalMetrics: customMetrics.universalMetrics }
+        : {})
     };
 
     all.push(newRecord);

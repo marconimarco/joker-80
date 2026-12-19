@@ -149,7 +149,35 @@ ${rows.join('\n')}
     const mInfo = opts.scopeLevel === 'macchinario'
       ? ` | ${getMachineMetricFromRecord(r, opts.machineDef.key).label}: ${getMachineMetricFromRecord(r, opts.machineDef.key).value} ${getMachineMetricFromRecord(r, opts.machineDef.key).unit}`
       : '';
-    return `  ${r.timestamp} | ${r.stabilimentoNome} | Salute ${r.indiceSaluteGlobale}% | OEE ${r.oee}% | Critici ${r.criticiCount} | Att. ${r.attenzioneCount}${mInfo} | Fonte: ${r.fonte}`;
+    const univTag = r.encyclopediaId || r.templateCode
+      ? ` | ID: ${r.encyclopediaId || 'N/D'} (${r.templateCode || 'CSV'})`
+      : '';
+    return `  ${r.timestamp} | ${r.stabilimentoNome} | Salute ${r.indiceSaluteGlobale}% | OEE ${r.oee}% | Critici ${r.criticiCount} | Att. ${r.attenzioneCount}${mInfo}${univTag} | Fonte: ${r.fonte}`;
+  }).join('\n');
+
+  let machineOverridesMap: Record<string, any> = {};
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const rawOv = localStorage.getItem(`joker_machine_telemetry_${opts.selectedPlant.id}`);
+      if (rawOv) {
+        const parsed = JSON.parse(rawOv);
+        if (parsed && typeof parsed === 'object') machineOverridesMap = parsed;
+      }
+    }
+  } catch {
+    machineOverridesMap = {};
+  }
+
+  const registeredMachines = opts.selectedPlant.plantTopology?.macchinari || [];
+  const fleetRegistryLines = registeredMachines.map(m => {
+    const enc = m.encyclopediaId || 'STANDARD-E80';
+    const tpl = m.templateCsv || 'LEGACY';
+    const ov = machineOverridesMap[m.id];
+    const metricEntries = ov?.metrics && typeof ov.metrics === 'object'
+      ? Object.entries(ov.metrics).slice(0, 4).map(([k, v]) => `${k}=${v}`).join(', ')
+      : '';
+    const extra = metricEntries ? ` | Metriche: ${metricEntries}` : '';
+    return `  - [${m.id}] ${m.nome} (${m.reparto}) | Encyclopedia_ID: ${enc} | Template: ${tpl} | Stato: ${m.stato}${extra}`;
   }).join('\n');
 
   return `================================================================================
@@ -174,11 +202,15 @@ Throughput Medio: ${avgThroughput} pallet/ora
 Allarmi Critici Accumulati: ${totalCritici}
 Avvisi di Attenzione Accumulati: ${totalAttenzione}
 ${machineStatsBlock}${companyBreakdownBlock}
-2. RISULTATI FINALI DEI CALCOLI ATTIVI (${targetCalcs.length} moduli nel contesto)
+2. PARCO MACCHINARI ATTIVO & ID ENCICLOPEDIA (${registeredMachines.length} nodi censiti)
+--------------------------------------------------------------------------------
+${fleetRegistryLines || '  Nessun macchinario censito nello stabilimento.'}
+
+3. RISULTATI FINALI DEI CALCOLI ATTIVI (${targetCalcs.length} moduli nel contesto)
 --------------------------------------------------------------------------------
 ${calcResultSections || '  Nessun calcolo attivo per questo contesto.'}
 
-3. ANDAMENTO CRONOLOGICO (ultimi ${Math.min(40, records.length)} punti del periodo)
+4. ANDAMENTO CRONOLOGICO (ultimi ${Math.min(40, records.length)} punti del periodo)
 --------------------------------------------------------------------------------
 ${recentSamples || '  Nessun campione registrato nel periodo selezionato.'}
 
@@ -205,6 +237,9 @@ export function generatePlantFinalReportCsv(opts: PlantFinalReportOptions): stri
     'Parametro_Macchina_Nome',
     'Parametro_Macchina_Valore',
     'Parametro_Macchina_Unita',
+    'Encyclopedia_ID',
+    'Template_CSV',
+    'Universal_Metrics',
   ].join(';');
 
   const escapeCsv = (val: unknown) => {
@@ -214,6 +249,7 @@ export function generatePlantFinalReportCsv(opts: PlantFinalReportOptions): stri
 
   const rows = records.map(r => {
     const mInfo = getMachineMetricFromRecord(r, opts.machineDef.key);
+    const univJson = r.universalMetrics ? JSON.stringify(r.universalMetrics) : '';
     return [
       escapeCsv(r.timestamp),
       escapeCsv(r.azienda),
@@ -229,6 +265,9 @@ export function generatePlantFinalReportCsv(opts: PlantFinalReportOptions): stri
       escapeCsv(opts.scopeLevel === 'macchinario' ? mInfo.label : 'Vibrazione Bema'),
       opts.scopeLevel === 'macchinario' ? mInfo.value : finiteOr(r.macchinari?.BEMA_FASCIATORE?.vibrazioneG, 0.34),
       escapeCsv(opts.scopeLevel === 'macchinario' ? mInfo.unit : 'g'),
+      escapeCsv(r.encyclopediaId || ''),
+      escapeCsv(r.templateCode || ''),
+      escapeCsv(univJson),
     ].join(';');
   });
 

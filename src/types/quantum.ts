@@ -1,4 +1,5 @@
 export type QuantumEntanglementType = 'OBBLIGATORIO' | 'FACOLTATIVO';
+export type CalculationApplicability = 'ATTIVO' | 'NON_APPLICABILE';
 
 export type MacroCategory = 
   | '1. Inbound & Materie Prime'
@@ -123,6 +124,10 @@ export interface AgvVehicle {
   temperatura: number;
   posizione: string;
   stato: 'MISSIONE' | 'IN_CARICA' | 'IDLE';
+  chimicaBatteria?: 'LiFePO4' | 'NMC' | 'PIOMBO' | 'SUPERCAP';
+  templateCsv?: string;
+  encyclopediaId?: string;
+  manufacturer?: string;
   deepData?: AgvDeepTelemetry;
 }
 
@@ -292,6 +297,10 @@ export interface PlantTrafficInfrastructureNode {
   }>;
 }
 
+export type EncyclopediaGroupId = 'G1' | 'G2' | 'G3' | 'G4';
+
+export type EncyclopediaNodeType = 'Macchina Fissa' | 'Veicolo Mobile' | 'Controllore' | 'Software';
+
 export interface MachineAsset {
   id: string;
   nome: string;
@@ -308,6 +317,18 @@ export interface MachineAsset {
   plcTag: string;
   stato: 'IN_MARCIA' | 'STANDBY' | 'ALLARME';
   telemetria?: Record<string, any>;
+  encyclopediaId?: string;
+  manufacturer?: string;
+  country?: string;
+  groupId?: EncyclopediaGroupId;
+  categoryCode?: string;
+  domain?: string;
+  nodeType?: EncyclopediaNodeType;
+  templateCsv?: string;
+  associatedNodeKey?: PlantNodeType;
+  coppiaNominaleNm?: number;
+  rpmNominale?: number;
+  chimicaBatteria?: 'LiFePO4' | 'NMC' | 'PIOMBO' | 'SUPERCAP';
 }
 
 export interface BayAsset {
@@ -362,6 +383,8 @@ export interface PlantTopology {
   stazioniIspezioneWoodpecker?: WoodpeckerPalletCheckNode[];
   infrastrutturaTraffico?: PlantTrafficInfrastructureNode;
   microgridFastCharge?: any;
+  potenzaContrattualeKw?: number;
+  machineOverrides?: Record<string, any>;
 }
 
 export type IndustrialProtocol = 'REST_HTTPS' | 'OPC_UA' | 'MQTT' | 'SIEMENS_S7';
@@ -382,6 +405,8 @@ export interface FactoryTenant {
   connectionStatus?: 'CONNESSO' | 'IN_ATTESA' | 'OFFLINE';
   plantTopology?: PlantTopology;
   operatoriAssegnati?: string[];
+  potenzaContrattualeKw?: number;
+  machineOverrides?: Record<string, any>;
 }
 
 export type UserRole = 'Amministratore' | 'Responsabile di Stabilimento' | 'Operatore di Linea';

@@ -41,6 +41,12 @@ export function extractDiagnosticSummary(res: Record<string, any> | undefined | 
     res.diagnosi_integrita ||
     res.esito_collaudo ||
     res.validazione_zkp ||
+    res.stato_track ||
+    res.stato_processo ||
+    res.stato_circuito ||
+    res.stato_bilancio ||
+    res.stato_controllo ||
+    res.stato_flusso ||
     res.diagnosi ||
     undefined
   );
@@ -91,6 +97,49 @@ export const INDUSTRIAL_THRESHOLDS = {
   WOODPECKER_UMIDITA_MAX_PCT: 17.5,
   RAPTOR_AFFIDABILITA_MIN_PCT: 80.0,
   RAPTOR_TEMP_TESTINA_WARN_C: 65.0,
+  SMART_TRACK_TEMP_WARN_C: 60.0,
+  SMART_TRACK_TEMP_CRIT_C: 75.0,
+  SMART_TRACK_ERR_WARN_UM: 50.0,
+  SMART_TRACK_ERR_CRIT_UM: 100.0,
+  SMART_TRACK_GAP_WARN_MM: 1.6,
+  SMART_TRACK_GAP_CRIT_MM: 1.0,
+  OEM_SCARTI_WARN_PCT: 2.0,
+  OEM_SCARTI_CRIT_PCT: 5.0,
+  OEM_TEMP_WARN_C: 85.0,
+  OEM_TEMP_CRIT_C: 110.0,
+  OEM_SCOSTAMENTO_WARN_UM: 10.0,
+  OEM_SCOSTAMENTO_CRIT_UM: 25.0,
+  FLUIDI_VIB_WARN_G: 0.45,
+  FLUIDI_VIB_CRIT_G: 0.70,
+  FLUIDI_PERDITA_ARIA_WARN_NL_MIN: 15.0,
+  FLUIDI_TEMP_WARN_C: 65.0,
+  FLUIDI_TEMP_CRIT_C: 85.0,
+  FLUIDI_PRESS_WARN_BAR: 4.5,
+  FLUIDI_PRESS_CRIT_BAR: 3.5,
+  STRUMENTI_LIVELLO_MIN_WARN: 15.0,
+  STRUMENTI_LIVELLO_MAX_WARN: 90.0,
+  STRUMENTI_LIVELLO_MIN_CRIT: 5.0,
+  STRUMENTI_LIVELLO_MAX_CRIT: 97.0,
+  STRUMENTI_PRESS_WARN_BAR: 12.0,
+  STRUMENTI_PRESS_CRIT_BAR: 18.0,
+  STRUMENTI_PH_MIN_WARN: 5.5,
+  STRUMENTI_PH_MAX_WARN: 8.5,
+  STRUMENTI_PH_MIN_CRIT: 4.5,
+  STRUMENTI_PH_MAX_CRIT: 9.5,
+  PLC_SCAN_WARN_MS: 10.0,
+  PLC_SCAN_CRIT_MS: 20.0,
+  PLC_CPU_WARN_PCT: 75.0,
+  PLC_CPU_CRIT_PCT: 90.0,
+  PLC_BUS_ERR_WARN: 3,
+  PLC_BUS_ERR_CRIT: 10,
+  PLC_TEMP_WARN_C: 55.0,
+  PLC_TEMP_CRIT_C: 70.0,
+  CROSSFLOW_OEE_WARN_PCT: 80.0,
+  CROSSFLOW_OEE_CRIT_PCT: 65.0,
+  CROSSFLOW_SCARTI_WARN_PCT: 2.5,
+  CROSSFLOW_SCARTI_CRIT_PCT: 5.0,
+  CROSSFLOW_BUFFER_WARN: 0.78,
+  CROSSFLOW_BUFFER_CRIT: 0.90,
 } as const;
 
 /**
@@ -146,7 +195,13 @@ export function evaluateCalculationStatus(
     res.diagnostica_pallettizzatore,
     res.stato_ricarica,
     res.diagnosi_integrita,
-    res.validazione_zkp
+    res.validazione_zkp,
+    res.stato_track,
+    res.stato_processo,
+    res.stato_circuito,
+    res.stato_bilancio,
+    res.stato_controllo,
+    res.stato_flusso
   ]
     .filter(Boolean)
     .map(v => String(v).toUpperCase())
@@ -453,14 +508,21 @@ export function evaluateCalculationStatus(
     case 14: {
       const vib = Number(res.vibrazione_cuscinetti_g ?? 0);
       const rpm = Number(res.rpm_tavola_bema ?? 0);
-      if (vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G || rpm > INDUSTRIAL_THRESHOLDS.BEMA_RPM_WARN || textBag.includes('ALLARME')) {
+      const hasDynamicRpm = res.rpm_nominale_rif !== undefined && Number(res.rpm_nominale_rif) > 0;
+      const isOverspeed = hasDynamicRpm
+        ? Boolean(res.overspeed_rilevato)
+        : rpm > INDUSTRIAL_THRESHOLDS.BEMA_RPM_WARN;
+      if (vib > INDUSTRIAL_THRESHOLDS.BEMA_VIBRAZIONE_CRIT_G || isOverspeed || textBag.includes('ALLARME')) {
+        const rpmRefTxt = hasDynamicRpm ? ` (${res.rapporto_regime_pct ?? ''}% di ${res.rpm_nominale_rif} RPM)` : '';
         return {
           livelloAllarme: 'CRITICO',
-          titolo: 'Allarme Spettro / Cuscinetto Bema Silkworm',
-          dettaglio: `Vibrazione ${vib} g | Velocità ${rpm} RPM.`,
+          titolo: hasDynamicRpm && Number(res.rpm_nominale_rif) > 120
+            ? 'Allarme Spettro / Mandrino OEM (QFT)'
+            : 'Allarme Spettro / Cuscinetto Bema Silkworm',
+          dettaglio: `Vibrazione ${vib} g | Velocità ${rpm} RPM${rpmRefTxt}.`,
           parametro: 'vibrazione_cuscinetti_g',
           valore: `${vib} g (${rpm} RPM)`,
-          azione: res.azione_correttiva_suggerita || 'Rallentare fasciatore e programmare controllo cuscinetti.'
+          azione: res.azione_correttiva_suggerita || 'Ridurre regime rotazione e programmare controllo cuscinetti.'
         };
       }
       break;
@@ -521,21 +583,28 @@ export function evaluateCalculationStatus(
       const matchEff = Number(res.efficienza_accoppiamento_pct ?? 100);
       const minSoc = Number(res.soc_min_rilevato_pct ?? res.soc_medio_flotta_pct ?? 100);
       const maxTemp = Number(res.temperatura_batterie_c ?? 30);
-      if (minSoc < INDUSTRIAL_THRESHOLDS.LGV_SOC_CRIT_PCT || matchEff < 55) {
+      const socCrit = Number(res.soglia_soc_crit_pct ?? INDUSTRIAL_THRESHOLDS.LGV_SOC_CRIT_PCT);
+      const socWarn = Number(res.soglia_soc_warn_pct ?? INDUSTRIAL_THRESHOLDS.LGV_SOC_WARN_PCT);
+      const tempWarn = Number(res.soglia_temp_warn_c ?? INDUSTRIAL_THRESHOLDS.LGV_TEMP_BATTERIA_WARN_C);
+      const tempCrit = tempWarn + 10;
+      const chemTxt = Array.isArray(res.chimiche_rilevate) && res.chimiche_rilevate.length > 0
+        ? ` [${res.chimiche_rilevate.join('/')}]`
+        : '';
+      if (minSoc < socCrit || maxTemp > tempCrit || matchEff < 55) {
         return {
           livelloAllarme: 'CRITICO',
-          titolo: 'Batteria LGV Critica / Accoppiamento Missioni Bloccato',
-          dettaglio: `SoC minimo ${minSoc}% | Efficienza BMS ${matchEff}%.`,
+          titolo: `Batteria Flotta Critica${chemTxt} / Accoppiamento Missioni Bloccato`,
+          dettaglio: `SoC minimo ${minSoc}% (soglia ${socCrit}%) | Temp ${maxTemp}°C | Efficienza BMS ${matchEff}%.`,
           parametro: 'soc_medio_flotta_pct',
           valore: `${minSoc}%`,
           azione: res.azione_correttiva_suggerita || 'Inviare immediatamente i veicoli scarichi alla carica rapida.'
         };
       }
-      if (minSoc < INDUSTRIAL_THRESHOLDS.LGV_SOC_WARN_PCT || maxTemp > INDUSTRIAL_THRESHOLDS.LGV_TEMP_BATTERIA_WARN_C || matchEff < 65) {
+      if (minSoc < socWarn || maxTemp > tempWarn || matchEff < 65) {
         return {
           livelloAllarme: 'ATTENZIONE',
-          titolo: 'Batteria Flotta LGV Sotto Soglia di Attenzione',
-          dettaglio: `SoC ${minSoc}% | Temperatura max ${maxTemp}°C.`,
+          titolo: `Batteria Flotta${chemTxt} Sotto Soglia di Attenzione`,
+          dettaglio: `SoC ${minSoc}% (soglia ${socWarn}%) | Temperatura max ${maxTemp}°C (soglia ${tempWarn}°C).`,
           parametro: 'soc_medio_flotta_pct',
           valore: `${minSoc}%`,
           azione: 'Pianificare sosta di ricarica induttiva al termine della missione.'
@@ -548,19 +617,27 @@ export function evaluateCalculationStatus(
       const pBar = Number(res.pressione_vuoto_bar ?? -0.8);
       const coppia = Number(res.coppia_motori_nm ?? 200);
       const pinze = Number(res.forza_pinze_n ?? inputs.forza_pinze_n ?? 480);
+      const hasDynamicTorque = res.coppia_nominale_nm !== undefined && Number(res.coppia_nominale_nm) > 0;
+      const torquePct = hasDynamicTorque
+        ? Number(res.carico_coppia_pct ?? (coppia / Number(res.coppia_nominale_nm)) * 100)
+        : (coppia / INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM) * 100;
+      const torqueOver = hasDynamicTorque ? torquePct > 100.0 : coppia > INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM;
       if (
         pBar > INDUSTRIAL_THRESHOLDS.ROBOT_VUOTO_MAX_BAR ||
-        coppia > INDUSTRIAL_THRESHOLDS.ROBOT_COPPIA_MAX_NM ||
+        torqueOver ||
         pinze < INDUSTRIAL_THRESHOLDS.ROBOT_PINZE_MIN_N ||
         textBag.includes('ALLARME') ||
         textBag.includes('ISPEZIONE')
       ) {
+        const torqueLabel = hasDynamicTorque
+          ? `${coppia} Nm (${torquePct.toFixed(1)}% di ${res.coppia_nominale_nm} Nm)`
+          : `${coppia} Nm`;
         return {
           livelloAllarme: 'CRITICO',
-          titolo: 'Allarme Presa Vuoto / Sovraccarico Robot 6-Assi',
-          dettaglio: res.motivo_allarme || `Vuoto: ${pBar} bar | Coppia max: ${coppia} Nm | Pinze: ${pinze} N.`,
-          parametro: pinze < INDUSTRIAL_THRESHOLDS.ROBOT_PINZE_MIN_N ? 'forza_pinze_n' : 'pressione_vuoto_bar',
-          valore: `${pBar} bar | ${coppia} Nm`,
+          titolo: 'Allarme Presa Vuoto / Sovraccarico Robot',
+          dettaglio: res.motivo_allarme || `Vuoto: ${pBar} bar | Coppia: ${torqueLabel} | Pinze: ${pinze} N.`,
+          parametro: pinze < INDUSTRIAL_THRESHOLDS.ROBOT_PINZE_MIN_N ? 'forza_pinze_n' : (torqueOver ? 'coppia_motori_nm' : 'pressione_vuoto_bar'),
+          valore: `${pBar} bar | ${torqueLabel}`,
           azione: res.azione_correttiva_suggerita || 'Verificare circuito ventose, pinze e riduttori assi robot.'
         };
       }
@@ -570,24 +647,28 @@ export function evaluateCalculationStatus(
     case 19: {
       const temp = Number(res.temp_piastre_c ?? 35);
       const kw = Number(res.potenza_erogata_totale_kw ?? 80);
-      if (temp > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_CRIT_C || kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW || textBag.includes('ALLARME')) {
+      const critKw = Number(res.soglia_derating_kw ?? res.potenza_contrattuale_kw ?? INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW);
+      const warnKw = Number(
+        res.soglia_warn_kw ?? (critKw * (INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_WARN_KW / INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_CRIT_KW))
+      );
+      if (temp > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_CRIT_C || kw > critKw || textBag.includes('ALLARME')) {
         return {
           livelloAllarme: 'CRITICO',
           titolo: 'Sovraccarico Rete / Surriscaldamento Piastre Induttive',
-          dettaglio: res.motivo_allarme || `Potenza ${kw} kW | Temp piastre ${temp}°C.`,
+          dettaglio: res.motivo_allarme || `Potenza ${kw} / ${critKw} kW | Temp piastre ${temp}°C.`,
           parametro: 'potenza_erogata_totale_kw',
           valore: `${kw} kW | ${temp}°C`,
           azione: res.azione_correttiva_suggerita || 'Attivare modulazione knapsack e raffreddamento piastre.'
         };
       }
-      if (temp > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_WARN_C || kw > INDUSTRIAL_THRESHOLDS.MICROGRID_POTENZA_WARN_KW) {
+      if (temp > INDUSTRIAL_THRESHOLDS.MICROGRID_TEMP_WARN_C || kw > warnKw) {
         return {
           livelloAllarme: 'ATTENZIONE',
           titolo: 'Picco Assorbimento Fast-Charge / Temp Piastre Elevata',
-          dettaglio: res.motivo_allarme || `Potenza ${kw} kW | Temp piastre ${temp}°C.`,
+          dettaglio: res.motivo_allarme || `Potenza ${kw} / ${critKw} kW | Temp piastre ${temp}°C.`,
           parametro: 'temp_piastre_c',
           valore: `${temp}°C | ${kw} kW`,
-          azione: res.azione_correttiva_suggerita || 'Modulare potenza stazioni fast-charge a 25 kW.'
+          azione: res.azione_correttiva_suggerita || 'Modulare potenza stazioni fast-charge.'
         };
       }
       break;
@@ -650,6 +731,237 @@ export function evaluateCalculationStatus(
           parametro: 'grado_qualita_stampa_iso',
           valore: `${grado} (${aff}%)`,
           azione: res.azione_correttiva_suggerita || 'Pulire ottica scanner e testina termica Raptor.'
+        };
+      }
+      break;
+    }
+
+    case 22: {
+      const tStat = Number(res.temp_statore_c ?? inputs.temp_statore_c ?? 44.8);
+      const errUm = Number(res.errore_inseguimento_um ?? inputs.errore_inseguimento_um ?? 12.0);
+      const gapMm = Number(res.gap_levitazione_mm ?? inputs.gap_levitazione_mm ?? 2.5);
+      if (
+        tStat > INDUSTRIAL_THRESHOLDS.SMART_TRACK_TEMP_CRIT_C ||
+        errUm > INDUSTRIAL_THRESHOLDS.SMART_TRACK_ERR_CRIT_UM ||
+        gapMm < INDUSTRIAL_THRESHOLDS.SMART_TRACK_GAP_CRIT_MM ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Derating / Rischio Collisione Mover Smart Track',
+          dettaglio: `Temp statore ${tStat}°C | Errore inseguimento ${errUm} µm | Gap levitazione ${gapMm} mm.`,
+          parametro: gapMm < INDUSTRIAL_THRESHOLDS.SMART_TRACK_GAP_CRIT_MM ? 'gap_levitazione_mm' : (errUm > INDUSTRIAL_THRESHOLDS.SMART_TRACK_ERR_CRIT_UM ? 'errore_inseguimento_um' : 'temp_statore_c'),
+          valore: `${errUm} µm | ${tStat}°C`,
+          azione: res.azione_correttiva_suggerita || 'Ridurre velocità mover e verificare raffreddamento bobine statore.'
+        };
+      }
+      if (
+        tStat > INDUSTRIAL_THRESHOLDS.SMART_TRACK_TEMP_WARN_C ||
+        errUm > INDUSTRIAL_THRESHOLDS.SMART_TRACK_ERR_WARN_UM ||
+        gapMm < INDUSTRIAL_THRESHOLDS.SMART_TRACK_GAP_WARN_MM ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Deriva Termica o Inseguimento Mover Smart Track',
+          dettaglio: `Temp statore ${tStat}°C | Errore inseguimento ${errUm} µm | Gap levitazione ${gapMm} mm.`,
+          parametro: 'errore_inseguimento_um',
+          valore: `${errUm} µm | ${tStat}°C`,
+          azione: res.azione_correttiva_suggerita || 'Pianificare calibrazione encoder lineari e verifica dissipazione.'
+        };
+      }
+      break;
+    }
+
+    case 23: {
+      const scarti = Number(res.scarti_pct ?? inputs.scarti_pct ?? 0.15);
+      const temp = Number(res.temperatura_processo_c ?? inputs.temperatura_processo_c ?? 58.2);
+      const scost = Number(res.scostamento_contorno_um ?? inputs.scostamento_contorno_um ?? 2.1);
+      if (
+        scarti > INDUSTRIAL_THRESHOLDS.OEM_SCARTI_CRIT_PCT ||
+        temp > INDUSTRIAL_THRESHOLDS.OEM_TEMP_CRIT_C ||
+        scost > INDUSTRIAL_THRESHOLDS.OEM_SCOSTAMENTO_CRIT_UM ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Deriva Qualità / Fuori Tolleranza Processo OEM',
+          dettaglio: `Scarti ${scarti}% | Temp processo ${temp}°C | Scostamento contorno ${scost} µm.`,
+          parametro: scarti > INDUSTRIAL_THRESHOLDS.OEM_SCARTI_CRIT_PCT ? 'scarti_pct' : (temp > INDUSTRIAL_THRESHOLDS.OEM_TEMP_CRIT_C ? 'temperatura_processo_c' : 'scostamento_contorno_um'),
+          valore: `${scarti}% | ${temp}°C`,
+          azione: res.azione_correttiva_suggerita || 'Fermare lotto per taratura utensile/pressione e verifica termica OEM.'
+        };
+      }
+      if (
+        scarti > INDUSTRIAL_THRESHOLDS.OEM_SCARTI_WARN_PCT ||
+        temp > INDUSTRIAL_THRESHOLDS.OEM_TEMP_WARN_C ||
+        scost > INDUSTRIAL_THRESHOLDS.OEM_SCOSTAMENTO_WARN_UM ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Deriva Termica / Incremento Scarti OEM',
+          dettaglio: `Scarti ${scarti}% | Temp processo ${temp}°C | Scostamento contorno ${scost} µm.`,
+          parametro: 'scarti_pct',
+          valore: `${scarti}% | ${scost} µm`,
+          azione: res.azione_correttiva_suggerita || 'Aumentare frequenza campionamento qualità e compensare offset.'
+        };
+      }
+      break;
+    }
+
+    case 24: {
+      const vib = Number(res.vibrazione_pompa_g ?? inputs.vibrazione_pompa_g ?? 0.28);
+      const press = Number(res.pressione_linea_bar ?? inputs.pressione_linea_bar ?? 6.1);
+      const temp = Number(res.temperatura_fluido_c ?? inputs.temperatura_fluido_c ?? 18.5);
+      const perdita = Number(res.perdita_aria_nl_min ?? inputs.perdita_aria_nl_min ?? 3.4);
+      if (
+        vib > INDUSTRIAL_THRESHOLDS.FLUIDI_VIB_CRIT_G ||
+        press < INDUSTRIAL_THRESHOLDS.FLUIDI_PRESS_CRIT_BAR ||
+        temp > INDUSTRIAL_THRESHOLDS.FLUIDI_TEMP_CRIT_C ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Rischio Cavitazione / Caduta Pressione Circuito Fluidi',
+          dettaglio: `Vibrazione pompa ${vib} g | Pressione ${press} bar | Temp fluido ${temp}°C.`,
+          parametro: press < INDUSTRIAL_THRESHOLDS.FLUIDI_PRESS_CRIT_BAR ? 'pressione_linea_bar' : (vib > INDUSTRIAL_THRESHOLDS.FLUIDI_VIB_CRIT_G ? 'vibrazione_pompa_g' : 'temperatura_fluido_c'),
+          valore: `${vib} g | ${press} bar`,
+          azione: res.azione_correttiva_suggerita || 'Verificare aspirazione pompa, tenute meccaniche e valvole di sicurezza.'
+        };
+      }
+      if (
+        vib > INDUSTRIAL_THRESHOLDS.FLUIDI_VIB_WARN_G ||
+        perdita > INDUSTRIAL_THRESHOLDS.FLUIDI_PERDITA_ARIA_WARN_NL_MIN ||
+        temp > INDUSTRIAL_THRESHOLDS.FLUIDI_TEMP_WARN_C ||
+        press < INDUSTRIAL_THRESHOLDS.FLUIDI_PRESS_WARN_BAR ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Vibrazione Pompa o Perdite Aria Compressa',
+          dettaglio: `Vibrazione ${vib} g | Perdita aria ${perdita} Nl/min | Pressione ${press} bar | Temp ${temp}°C.`,
+          parametro: perdita > INDUSTRIAL_THRESHOLDS.FLUIDI_PERDITA_ARIA_WARN_NL_MIN ? 'perdita_aria_nl_min' : 'vibrazione_pompa_g',
+          valore: `${perdita} Nl/min | ${vib} g`,
+          azione: res.azione_correttiva_suggerita || 'Ispezionare raccordi pneumatici e cuscinetti gruppo pompante.'
+        };
+      }
+      break;
+    }
+
+    case 25: {
+      const liv = Number(res.livello_serbatoio_pct ?? inputs.livello_serbatoio_pct ?? 74.2);
+      const press = Number(res.pressione_processo_bar ?? inputs.pressione_processo_bar ?? 3.15);
+      const ph = Number(res.ph_valore ?? inputs.ph_valore ?? 6.85);
+      if (
+        liv < INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MIN_CRIT ||
+        liv > INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MAX_CRIT ||
+        press > INDUSTRIAL_THRESHOLDS.STRUMENTI_PRESS_CRIT_BAR ||
+        ph < INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MIN_CRIT ||
+        ph > INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MAX_CRIT ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Limite Critico Serbatoio / pH / Pressione Strumentazione',
+          dettaglio: `Livello ${liv}% | Pressione ${press} bar | pH ${ph}.`,
+          parametro: (liv < 5 || liv > 97) ? 'livello_serbatoio_pct' : (press > 18 ? 'pressione_processo_bar' : 'ph_valore'),
+          valore: `${liv}% | pH ${ph}`,
+          azione: res.azione_correttiva_suggerita || 'Attivare interlock valvole e verificare calibrazione sensori campo.'
+        };
+      }
+      if (
+        liv < INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MIN_WARN ||
+        liv > INDUSTRIAL_THRESHOLDS.STRUMENTI_LIVELLO_MAX_WARN ||
+        press > INDUSTRIAL_THRESHOLDS.STRUMENTI_PRESS_WARN_BAR ||
+        ph < INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MIN_WARN ||
+        ph > INDUSTRIAL_THRESHOLDS.STRUMENTI_PH_MAX_WARN ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Deriva Chimico-Fisica o Livello Serbatoio ai Limiti',
+          dettaglio: `Livello ${liv}% | Pressione ${press} bar | pH ${ph}.`,
+          parametro: 'ph_valore',
+          valore: `pH ${ph} | ${liv}%`,
+          azione: res.azione_correttiva_suggerita || 'Monitorare bilancio di massa Coriolis e dosaggio reagenti.'
+        };
+      }
+      break;
+    }
+
+    case 26: {
+      const scan = Number(res.scan_time_ms ?? inputs.scan_time_ms ?? 1.8);
+      const cpu = Number(res.cpu_load_pct ?? inputs.cpu_load_pct ?? 42.0);
+      const errBus = Number(res.errori_bus ?? inputs.errori_bus ?? 0);
+      const temp = Number(res.temp_quadro_o_igbt_c ?? inputs.temp_quadro_o_igbt_c ?? 41.2);
+      if (
+        scan > INDUSTRIAL_THRESHOLDS.PLC_SCAN_CRIT_MS ||
+        cpu > INDUSTRIAL_THRESHOLDS.PLC_CPU_CRIT_PCT ||
+        errBus >= INDUSTRIAL_THRESHOLDS.PLC_BUS_ERR_CRIT ||
+        temp > INDUSTRIAL_THRESHOLDS.PLC_TEMP_CRIT_C ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Sovraccarico PLC / Errori Fieldbus Critici',
+          dettaglio: `Scan ${scan} ms | CPU ${cpu}% | Errori bus ${errBus} | Temp quadro ${temp}°C.`,
+          parametro: errBus >= INDUSTRIAL_THRESHOLDS.PLC_BUS_ERR_CRIT ? 'errori_bus' : (scan > INDUSTRIAL_THRESHOLDS.PLC_SCAN_CRIT_MS ? 'scan_time_ms' : (cpu > INDUSTRIAL_THRESHOLDS.PLC_CPU_CRIT_PCT ? 'cpu_load_pct' : 'temp_quadro_o_igbt_c')),
+          valore: `${scan} ms | ${errBus} err`,
+          azione: res.azione_correttiva_suggerita || 'Verificare cablaggio PROFINET/EtherCAT, switch OT e ventilazione quadro.'
+        };
+      }
+      if (
+        scan > INDUSTRIAL_THRESHOLDS.PLC_SCAN_WARN_MS ||
+        cpu > INDUSTRIAL_THRESHOLDS.PLC_CPU_WARN_PCT ||
+        errBus >= INDUSTRIAL_THRESHOLDS.PLC_BUS_ERR_WARN ||
+        temp > INDUSTRIAL_THRESHOLDS.PLC_TEMP_WARN_C ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Latenza PLC / Temperatura Quadro Elevata',
+          dettaglio: `Scan ${scan} ms | CPU ${cpu}% | Errori bus ${errBus} | Temp quadro ${temp}°C.`,
+          parametro: 'cpu_load_pct',
+          valore: `${cpu}% | ${temp}°C`,
+          azione: res.azione_correttiva_suggerita || 'Ottimizzare task ciclici PLC e controllare filtri armadio.'
+        };
+      }
+      break;
+    }
+
+    case 27: {
+      const oee = Number(res.oee_impianto_pct ?? inputs.oee_impianto_pct ?? 91.2);
+      const scarti = Number(res.scarti_pct ?? inputs.scarti_pct ?? 0.45);
+      const buf = Number(res.saturazione_buffer ?? inputs.saturazione_buffer ?? 0.58);
+      if (
+        oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_CRIT_PCT ||
+        scarti > INDUSTRIAL_THRESHOLDS.CROSSFLOW_SCARTI_CRIT_PCT ||
+        buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_CRIT ||
+        textBag.includes('CRITICO')
+      ) {
+        return {
+          livelloAllarme: 'CRITICO',
+          titolo: 'Sbilanciamento Critico End-to-End Impianto',
+          dettaglio: `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
+          parametro: oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_CRIT_PCT ? 'oee_impianto_pct' : (buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_CRIT ? 'saturazione_buffer' : 'scarti_pct'),
+          valore: `OEE ${oee}%`,
+          azione: res.azione_correttiva_suggerita || 'Ribilanciare cadenza linee a monte verso magazzini e baie di spedizione.'
+        };
+      }
+      if (
+        oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_WARN_PCT ||
+        scarti > INDUSTRIAL_THRESHOLDS.CROSSFLOW_SCARTI_WARN_PCT ||
+        buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_WARN ||
+        textBag.includes('ATTENZIONE')
+      ) {
+        return {
+          livelloAllarme: 'ATTENZIONE',
+          titolo: 'Deriva OEE o Saturazione Buffer Inter-Reparto',
+          dettaglio: `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
+          parametro: 'oee_impianto_pct',
+          valore: `OEE ${oee}%`,
+          azione: res.azione_correttiva_suggerita || 'Ottimizzare flussi tra produzione OEM, AS/RS e spedizioni.'
         };
       }
       break;

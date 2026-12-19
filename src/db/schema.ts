@@ -52,6 +52,23 @@ export const telemetryRecords = pgTable('telemetry_records', {
   baieRitardoMin: real('baie_ritardo_min').notNull(),
   macchinariJson: jsonb('macchinari_json').$type<Record<string, any>>(),
   calcoliJson: jsonb('calcoli_json').$type<Array<Record<string, any>>>(),
+  encyclopediaId: text('encyclopedia_id'),
+  templateCode: text('template_code'),
+  machineInstanceId: text('machine_instance_id'),
+  universalMetricsJson: jsonb('universal_metrics_json').$type<Record<string, any>>(),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});
+
+export const plants = pgTable('plants', {
+  id: text('id').primaryKey(),
+  nome: text('nome').notNull(),
+  azienda: text('azienda').notNull(),
+  numeroStabilimento: integer('numero_stabilimento').notNull().default(1),
+  sito: text('sito'),
+  endpoint: text('endpoint'),
+  plcIp: text('plc_ip'),
+  topologyJson: jsonb('topology_json').$type<Record<string, any>>(),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
@@ -89,6 +106,7 @@ export const plantOverrides = pgTable('plant_overrides', {
   fileNames: jsonb('file_names').$type<string[]>(),
   paramCount: integer('param_count').notNull().default(0),
   inputsJson: jsonb('inputs_json').$type<Record<string, any>>().notNull(),
+  machineOverridesJson: jsonb('machine_overrides_json').$type<Record<string, any>>(),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),
 });
