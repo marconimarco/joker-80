@@ -92,14 +92,45 @@ export function generateWeeklyCertifiedPdfBuffer(
         );
 
       // KPI Grid Box
+      const hasData = agg.totalPacketsAnalyzed > 0;
       doc.rect(42, 190, 511, 86).fillAndStroke('#f8fafc', '#cbd5e1');
       doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(9.5);
-      doc.text(`Indice Salute Medio: ${agg.avgHealth}% (Min: ${agg.minHealth}%)`, 56, 204);
-      doc.text(`OEE Medio Impianto: ${agg.avgOee}%`, 310, 204);
-      doc.text(`Throughput Medio: ${agg.avgThroughput} plt/h (Picco: ${agg.peakThroughput} plt/h)`, 56, 224);
-      doc.text(`Potenza Elettrica: ${agg.avgPowerKw} kW (Picco: ${agg.peakPowerKw} kW)`, 310, 224);
-      doc.text(`Vibrazioni BEMA: ${agg.avgVibrationG} g (Picco: ${agg.peakVibrationG} g)`, 56, 244);
-      doc.text(`SoC Min Flotta LGV: ${agg.minLgvSoc}%  |  Ritardo Max Baie: ${agg.peakBayDelayMin} min`, 310, 244);
+      doc.text(
+        hasData
+          ? `Indice Salute Medio: ${agg.avgHealth}% (Min: ${agg.minHealth}%)`
+          : 'Indice Salute Medio: — (nessun dato nel periodo)',
+        56,
+        204
+      );
+      doc.text(hasData ? `OEE Medio Impianto: ${agg.avgOee}%` : 'OEE Medio Impianto: —', 310, 204);
+      doc.text(
+        hasData
+          ? `Throughput Medio: ${agg.avgThroughput} plt/h (Picco: ${agg.peakThroughput} plt/h)`
+          : 'Throughput Medio: —',
+        56,
+        224
+      );
+      doc.text(
+        hasData
+          ? `Potenza Elettrica: ${agg.avgPowerKw} kW (Picco: ${agg.peakPowerKw} kW)`
+          : 'Potenza Elettrica: —',
+        310,
+        224
+      );
+      doc.text(
+        hasData
+          ? `Vibrazioni BEMA: ${agg.avgVibrationG} g (Picco: ${agg.peakVibrationG} g)`
+          : 'Vibrazioni BEMA: —',
+        56,
+        244
+      );
+      doc.text(
+        hasData
+          ? `SoC Min Flotta LGV: ${agg.minLgvSoc}%  |  Ritardo Max Baie: ${agg.peakBayDelayMin} min`
+          : 'SoC Min Flotta LGV: —  |  Ritardo Max Baie: —',
+        310,
+        244
+      );
 
       // Machinery Table
       let y = 296;
@@ -124,14 +155,14 @@ export function generateWeeklyCertifiedPdfBuffer(
         : [
             {
               machineKey: 'IMPIANTO_GLOBALE',
-              nome: 'Aggregazione Globale Stabilimento',
-              avgVibG: agg.avgVibrationG,
-              peakVibG: agg.peakVibrationG,
-              avgTempC: 45,
-              peakTempC: 52,
-              avgRpm: agg.avgRpm,
-              peakRpm: agg.peakRpm,
-              minSoc: agg.minLgvSoc,
+              nome: hasData ? 'Aggregazione Globale Stabilimento' : 'Nessun dato registrato nel periodo',
+              avgVibG: hasData ? agg.avgVibrationG : 0,
+              peakVibG: hasData ? agg.peakVibrationG : 0,
+              avgTempC: 0,
+              peakTempC: 0,
+              avgRpm: hasData ? agg.avgRpm : 0,
+              peakRpm: hasData ? agg.peakRpm : 0,
+              minSoc: hasData ? agg.minLgvSoc : 0,
               alarmHits: agg.alertsCount,
             },
           ];
@@ -150,7 +181,7 @@ export function generateWeeklyCertifiedPdfBuffer(
           doc.rect(42, y, 511, rowHeight).fill('#f1f5f9');
         }
         doc.fillColor('#0f172a').font('Helvetica').fontSize(8.5);
-        doc.text(String(m.nome).slice(0, 34), 48, y + 5, { width: 175 });
+        doc.text(String(m.nome).slice(0, 38), 48, y + 5, { width: 175 });
 
         const vibText = m.avgVibG > 0 || m.peakVibG > 0 ? `${m.avgVibG} / ${m.peakVibG}` : '—';
         const tempText = m.avgTempC > 0 || m.peakTempC > 0 ? `${m.avgTempC} / ${m.peakTempC}` : '—';
@@ -159,7 +190,7 @@ export function generateWeeklyCertifiedPdfBuffer(
         doc.text(vibText, 228, y + 5, { width: 78 });
         doc.text(tempText, 310, y + 5, { width: 85 });
         doc.text(rpmText, 400, y + 5, { width: 78 });
-        doc.text(`${m.alarmHits}`, 486, y + 5, { width: 60 });
+        doc.text(hasData ? `${m.alarmHits}` : '—', 486, y + 5, { width: 60 });
 
         if (hasMeta) {
           doc.fillColor('#475569').font('Helvetica').fontSize(7);
@@ -235,7 +266,7 @@ async function dispatchCertifiedEmail(params: {
     return {
       ok: false,
       error:
-        'SMTP_HOST non configurato nelle variabili ambiente del server. Report PDF generato e salvato, ma email non inviata: nessun dato dettagliato è stato eliminato.',
+        'Invio email non ancora attivo: configura le variabili segrete SMTP_HOST, SMTP_USER e SMTP_PASS sul server. Il PDF certificato è comunque stato creato ed è scaricabile subito.',
     };
   }
 
@@ -403,7 +434,9 @@ export async function runWeeklyClosureForPlant(params: {
     `- Pacchetti totali analizzati: ${aggregation.totalPacketsAnalyzed}`,
     `- Allerte selettive immediate (5s): ${aggregation.alertsCount}`,
     `- Riepiloghi periodici (>=20m): ${aggregation.summariesCount}`,
-    `- Salute Media Impianto: ${aggregation.avgHealth}% | OEE Medio: ${aggregation.avgOee}%`,
+    aggregation.totalPacketsAnalyzed > 0
+      ? `- Salute Media Impianto: ${aggregation.avgHealth}% | OEE Medio: ${aggregation.avgOee}%`
+      : `- Salute Media Impianto: — | OEE Medio: — (nessun pacchetto nel periodo)`,
     ``,
     `Certificazione Crittografica:`,
     `- Hash Integrità PDF (SHA-256): ${pdfHashSha256}`,

@@ -88,6 +88,7 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
   const [detectedOemPresetLabel, setDetectedOemPresetLabel] = useState<string | null>(null);
   const [extractedByMachine, setExtractedByMachine] = useState<Record<string, MachineExtractedTelemetry>>({});
   const [selectedTemplateDownload, setSelectedTemplateDownload] = useState<UniversalCsvTemplateCode>('TPL_01_ROBOTICA');
+  const [selectedTemplateStream, setSelectedTemplateStream] = useState<UniversalStreamType>('PRODUZIONE_KPI');
   const [detectedNodes, setDetectedNodes] = useState<{ existing: string[]; unknown: string[] }>({ existing: [], unknown: [] });
   const [isProcessing, setIsProcessing] = useState(false);
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null);
@@ -266,6 +267,18 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
+
+  const selectedTemplateSpec = UNIVERSAL_CSV_TEMPLATES[selectedTemplateDownload];
+  const selectedTemplatePreview = useMemo(() => {
+    const csv = buildSampleCsvForUniversalTemplate(selectedTemplateDownload, selectedTemplateStream, ';');
+    const lines = csv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const headers = lines[0] ? lines[0].split(';') : [];
+    const rows = lines.slice(1, 4).map((line) => line.split(';'));
+    return { headers, rows };
+  }, [selectedTemplateDownload, selectedTemplateStream]);
 
   const handleDownloadOemPreset = (preset: OemCsvPreset, stream: UniversalStreamType) => {
     const csvContent = buildOemPresetCsvContent(preset, selectedMachineObj, stream);
@@ -851,22 +864,56 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
               </div>
 
               {/* 10 Template CSV Universali (G1-G4 & E80) */}
-              <div className="p-3.5 rounded-xl bg-slate-950/90 border border-indigo-500/30 space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-slate-950/90 border border-indigo-500/40 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <div className="font-bold text-xs text-indigo-300 flex items-center gap-1.5">
+                    <div className="font-bold text-xs text-indigo-300 flex flex-wrap items-center gap-1.5">
                       <Layers className="w-4 h-4 text-indigo-400" />
-                      10 Template CSV Universali Standardizzati (G1–G4 & Elettric80)
+                      <span>{UNIVERSAL_CSV_TEMPLATE_LIST.length} Template CSV Universali Standardizzati (TPL_01–TPL_10)</span>
                     </div>
                     <p className="text-[11px] font-sans text-slate-400 mt-0.5">
-                      Header canonico <code className="text-indigo-200">timestamp_iso;machine_instance_id;encyclopedia_id;operational_state;alarm_code</code> per ogni famiglia tecnologica.
+                      Scegli una famiglia qui sotto: l'anteprima si aggiorna subito con le colonne reali del template selezionato (i 2 riquadri sopra restano esempi rapidi generici).
                     </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0 bg-slate-900 p-1 rounded-lg border border-slate-800 text-[10px] font-mono">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTemplateStream('PRODUZIONE_KPI');
+                        setFormatType('single_machine');
+                      }}
+                      className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                        selectedTemplateStream === 'PRODUZIONE_KPI'
+                          ? 'bg-emerald-600/30 text-emerald-200 border border-emerald-500/40 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      KPI / Telemetria
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedTemplateStream('ALLARMI_EVENTI');
+                        setFormatType('multi_node');
+                      }}
+                      className={`px-2 py-1 rounded cursor-pointer transition-colors ${
+                        selectedTemplateStream === 'ALLARMI_EVENTI'
+                          ? 'bg-amber-600/25 text-amber-200 border border-amber-500/40 font-bold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      Allarmi / Eventi
+                    </button>
                   </div>
                 </div>
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <select
                     value={selectedTemplateDownload}
-                    onChange={(e) => setSelectedTemplateDownload(e.target.value as UniversalCsvTemplateCode)}
+                    onChange={(e) => {
+                      const nextTpl = e.target.value as UniversalCsvTemplateCode;
+                      setSelectedTemplateDownload(nextTpl);
+                      setFormatType(selectedTemplateStream === 'ALLARMI_EVENTI' ? 'multi_node' : 'single_machine');
+                    }}
                     className="flex-1 px-3 py-2 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-xs font-mono focus:border-indigo-400 focus:outline-none cursor-pointer"
                   >
                     {UNIVERSAL_CSV_TEMPLATE_LIST.map((tpl) => (
@@ -892,6 +939,42 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                     <span>Scarica Allarmi</span>
                   </button>
                 </div>
+
+                {/* Anteprima Dinamica Live del Template Selezionato */}
+                {selectedTemplateSpec && selectedTemplatePreview.headers.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-sans">
+                      <span className="text-indigo-200 font-semibold">
+                        Anteprima live: <code className="font-mono text-white">{selectedTemplateSpec.code}</code> ({selectedTemplateStream === 'ALLARMI_EVENTI' ? 'Allarmi / Eventi' : 'KPI / Telemetria'}) — {selectedTemplatePreview.headers.length} colonne
+                      </span>
+                      <span className="text-slate-400">{selectedTemplateSpec.familyDescription}</span>
+                    </div>
+                    <div className="rounded-lg border border-indigo-500/25 bg-slate-900/70 overflow-x-auto">
+                      <table className="w-full text-[10px] font-mono text-left">
+                        <thead>
+                          <tr className="border-b border-slate-800 bg-slate-950/80 text-indigo-300">
+                            {selectedTemplatePreview.headers.map((h) => (
+                              <th key={h} className="px-2 py-1.5 whitespace-nowrap">
+                                {h}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60 text-slate-300">
+                          {selectedTemplatePreview.rows.map((row, idx) => (
+                            <tr key={idx}>
+                              {row.map((cell, ci) => (
+                                <td key={ci} className="px-2 py-1 whitespace-nowrap">
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-[11px] font-sans text-slate-300 flex items-start gap-2.5">

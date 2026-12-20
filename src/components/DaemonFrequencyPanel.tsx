@@ -26,6 +26,8 @@ import {
   Key,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
+  ChevronUp,
   BellRing,
   FileText,
   Mail,
@@ -119,7 +121,10 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReportItem[]>([]);
   const [smtpConfigured, setSmtpConfigured] = useState<boolean>(false);
   const [isRunningWeeklyReport, setIsRunningWeeklyReport] = useState(false);
-  const [weeklyFeedback, setWeeklyFeedback] = useState<{ success: boolean; message: string } | null>(null);
+  const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
+  const [weeklyFeedback, setWeeklyFeedback] = useState<{ success: boolean; message: string; reportId?: string; stabilimentoId?: string; weekEndIso?: string } | null>(null);
+  const [showThresholdDetails, setShowThresholdDetails] = useState(false);
+  const [showAdvancedCustomParams, setShowAdvancedCustomParams] = useState(false);
 
   const serverOrigin = typeof window !== 'undefined' ? window.location.origin : '';
   const isOperator =
@@ -513,6 +518,128 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
     }
   };
 
+  const handleDownloadWeeklyPdf = async (
+    reportId: string,
+    stabilimentoId: string,
+    weekEndIso?: string
+  ) => {
+    setDownloadingPdfId(reportId);
+    try {
+      const res = await fetch(`/api/reports/weekly/${encodeURIComponent(reportId)}/pdf`, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/pdf',
+          'X-Industrial-Gateway-Key': activeGatewayKey,
+        },
+        cache: 'no-store',
+      });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok) {
+        let errText = `Errore server (${res.status})`;
+        if (ct.includes('application/json')) {
+          const j = await res.json().catch(() => null);
+          if (j?.error) errText = String(j.error);
+        }
+        setWeeklyFeedback({
+          success: false,
+          message: `Download PDF non riuscito: ${errText}`,
+        });
+        return;
+      }
+      if (!ct.includes('application/pdf')) {
+        setWeeklyFeedback({
+          success: false,
+          message: 'Download PDF interrotto: il server non ha restituito un documento PDF valido.',
+        });
+        return;
+      }
+      const arrayBuf = await res.arrayBuffer();
+      const header = new Uint8Array(arrayBuf.slice(0, 5));
+      const isPdfMagic =
+        header.length === 5 &&
+        header[0] === 0x25 && // %
+        header[1] === 0x50 && // P
+        header[2] === 0x44 && // D
+        header[3] === 0x46 && // F
+        header[4] === 0x2d;   // -
+      if (!isPdfMagic) {
+        setWeeklyFeedback({
+          success: false,
+          message: 'Il file ricevuto risulta danneggiato o non è un PDF valido. Prova a rigenerare il report.',
+        });
+        return;
+      }
+      const blob = new Blob([arrayBuf], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const safePlant = String(stabilimentoId || 'impianto').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const dateTag = String(weekEndIso || '').slice(0, 10) || 'report';
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `Report_Settimanale_${safePlant}_${dateTag}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err: any) {
+      setWeeklyFeedback({
+        success: false,
+        message: 'Errore di rete durante il download del PDF: ' + (err?.message || err),
+      });
+    } finally {
+      setDownloadingPdfId(null);
+    }
+  };
+
+  const applyQuickStep2Profile = (profile: 'standard' | 'sensitive' | 'eco') => {
+    if (isOperator) return;
+    if (profile === 'standard') {
+      setAntiNoiseInput(2);
+      setSummaryMinutesInput(20);
+      setPolicy(prev => ({
+        ...prev,
+        normalSummaryIntervalMinutes: 20,
+        antiNoiseConsecutiveReadings: 2,
+        alertRules: {
+          ...prev.alertRules,
+          vibrations: { ...prev.alertRules.vibrations, enabled: true, deltaPct: 20, maxAbsoluteG: 0.65 },
+          temperatures: { ...prev.alertRules.temperatures, enabled: true, deltaPct: 15, maxAbsoluteC: 65 },
+          powerCurrent: { ...prev.alertRules.powerCurrent, enabled: true, deltaPct: 25, maxAbsoluteKw: 120, maxAbsoluteA: 48 },
+          plcErrors: { ...prev.alertRules.plcErrors, enabled: true, immediateBypassAntiNoise: true },
+        },
+      }));
+    } else if (profile === 'sensitive') {
+      setAntiNoiseInput(1);
+      setSummaryMinutesInput(20);
+      setPolicy(prev => ({
+        ...prev,
+        normalSummaryIntervalMinutes: 20,
+        antiNoiseConsecutiveReadings: 1,
+        alertRules: {
+          ...prev.alertRules,
+          vibrations: { ...prev.alertRules.vibrations, enabled: true, deltaPct: 12, maxAbsoluteG: 0.5 },
+          temperatures: { ...prev.alertRules.temperatures, enabled: true, deltaPct: 10, maxAbsoluteC: 58 },
+          powerCurrent: { ...prev.alertRules.powerCurrent, enabled: true, deltaPct: 15, maxAbsoluteKw: 105, maxAbsoluteA: 42 },
+          plcErrors: { ...prev.alertRules.plcErrors, enabled: true, immediateBypassAntiNoise: true },
+        },
+      }));
+    } else {
+      setAntiNoiseInput(3);
+      setSummaryMinutesInput(60);
+      setPolicy(prev => ({
+        ...prev,
+        normalSummaryIntervalMinutes: 60,
+        antiNoiseConsecutiveReadings: 3,
+        alertRules: {
+          ...prev.alertRules,
+          vibrations: { ...prev.alertRules.vibrations, enabled: true, deltaPct: 30, maxAbsoluteG: 0.8 },
+          temperatures: { ...prev.alertRules.temperatures, enabled: true, deltaPct: 20, maxAbsoluteC: 72 },
+          powerCurrent: { ...prev.alertRules.powerCurrent, enabled: true, deltaPct: 30, maxAbsoluteKw: 135, maxAbsoluteA: 55 },
+          plcErrors: { ...prev.alertRules.plcErrors, enabled: true, immediateBypassAntiNoise: true },
+        },
+      }));
+    }
+  };
+
   const handleRunWeeklyReportNow = async () => {
     if (isOperator) return;
     setIsRunningWeeklyReport(true);
@@ -533,17 +660,34 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
           recipients: emails,
         }),
       });
+      const ct = (res.headers.get('content-type') || '').toLowerCase();
+      if (!ct.includes('application/json')) {
+        setWeeklyFeedback({
+          success: false,
+          message: `Risposta non valida dal server (${res.status}). Verifica che il server sia attivo e riprova.`,
+        });
+        return;
+      }
       const data = await res.json();
+      if (typeof data.smtpConfigured === 'boolean') {
+        setSmtpConfigured(data.smtpConfigured);
+      }
       const hashShort = String(data.pdfHashSha256 || '').slice(0, 12);
       if (res.ok && data.success && data.emailSent) {
         setWeeklyFeedback({
           success: true,
           message: `Report PDF certificato generato (${hashShort}...) e inviato via email a ${emails.join(', ')}. Database pulito: ${data.detailedRowsDeleted} record settimanali eliminati e 1 riga sintetica conservata.`,
+          reportId: data.reportId,
+          stabilimentoId: data.stabilimentoId || activeTenant.id,
+          weekEndIso: data.weekEndIso,
         });
       } else if (res.ok && data.reportId && !data.emailSent) {
         setWeeklyFeedback({
           success: false,
-          message: `PDF certificato creato e archiviato (Hash ${hashShort}...), ma invio email NON riuscito (${data.error || 'SMTP non configurato'}). Sicurezza attiva: 0 record eliminati dal database.`,
+          message: `PDF certificato pronto (Hash ${hashShort}...), ma invio email non riuscito: ${data.error || 'SMTP non configurato'}. Nessun record eliminato dal database.`,
+          reportId: data.reportId,
+          stabilimentoId: data.stabilimentoId || activeTenant.id,
+          weekEndIso: data.weekEndIso,
         });
       } else {
         setWeeklyFeedback({
@@ -892,49 +1036,88 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* BLOCCO 2: INVIO SELETTIVO A 5 SECONDI SOLO SU ANOMALIA + ANTI-RUMORE */}
-              <div className="lg:col-span-7 p-4 rounded-xl bg-slate-900/90 border border-rose-500/35 space-y-4">
+              {/* BLOCCO 2: INVIO SELETTIVO A 5 SECONDI (MODALITÀ SEMPLIFICATA) */}
+              <div className="lg:col-span-7 p-4 rounded-xl bg-slate-900/90 border border-rose-500/35 space-y-3.5">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
                   <div>
                     <h4 className="text-xs sm:text-sm font-mono font-bold text-rose-300 flex items-center gap-2">
                       <BellRing className="w-4 h-4 text-rose-400" />
-                      <span>Invio Selettivo a 5 Secondi (Solo Parametri in Anomalia)</span>
+                      <span>Controllo Rapido Allerte (5s)</span>
                     </h4>
                     <p className="text-xs text-slate-300 font-sans mt-0.5">
-                      In caso di variazione drastica o allarme, il Daemon invia immediatamente <strong>solo ed esclusivamente</strong> il singolo parametro alterato.
+                      Scegli un profilo pronto con 1 clic: i parametri avanzati restano nascosti finché non li apri.
                     </p>
                   </div>
                 </div>
 
-                {/* Anti-noise Filter */}
-                <div className="p-3 rounded-xl bg-slate-950 border border-cyan-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <span className="text-xs font-mono font-bold text-cyan-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-4 h-4 text-cyan-400" />
-                      <span>Filtro Anti-Rumore (Letture Consecutive Fuori Soglia)</span>
-                    </span>
-                    <p className="text-[11px] text-slate-400 font-sans">
-                      Evita falsi invii su micro-picchi istantanei confermando l'anomalia su N letture consecutive da 5s.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <input
-                      type="number"
-                      min={1}
-                      max={10}
-                      disabled={isOperator}
-                      value={antiNoiseInput}
-                      onChange={e => setAntiNoiseInput(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
-                      className="w-16 text-center py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-white font-mono font-bold text-sm focus:outline-none focus:border-cyan-500 disabled:opacity-50"
-                    />
-                    <span className="text-xs font-mono text-slate-300">letture</span>
-                  </div>
+                {/* 3 Profili Rapidi 1-Clic */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
+                  <button
+                    type="button"
+                    disabled={isOperator}
+                    onClick={() => applyQuickStep2Profile('standard')}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-40 ${
+                      antiNoiseInput === 2 && Number(summaryMinutesInput) === 20
+                        ? 'bg-cyan-950/50 border-cyan-400 text-white'
+                        : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-cyan-300">Standard Consigliato</div>
+                    <div className="text-[10px] font-sans text-slate-400 mt-0.5">2 letture anti-rumore • Riepilogo 20m</div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isOperator}
+                    onClick={() => applyQuickStep2Profile('sensitive')}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-40 ${
+                      antiNoiseInput === 1 && Number(summaryMinutesInput) === 20
+                        ? 'bg-rose-950/40 border-rose-400 text-white'
+                        : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-rose-300">Alta Sensibilità</div>
+                    <div className="text-[10px] font-sans text-slate-400 mt-0.5">1 lettura immediata • Riepilogo 20m</div>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isOperator}
+                    onClick={() => applyQuickStep2Profile('eco')}
+                    className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-40 ${
+                      antiNoiseInput === 3 && Number(summaryMinutesInput) === 60
+                        ? 'bg-emerald-950/40 border-emerald-400 text-white'
+                        : 'bg-slate-950 hover:bg-slate-800/80 border-slate-800 text-slate-300'
+                    }`}
+                  >
+                    <div className="font-bold text-emerald-300">Risparmio Banda</div>
+                    <div className="text-[10px] font-sans text-slate-400 mt-0.5">3 letture anti-rumore • Riepilogo 60m</div>
+                  </button>
                 </div>
 
-                {/* 4 Standard Sensor Category Rules */}
-                <div className="space-y-2.5">
+                {/* Toggle compatto per mostrare/nascondere le soglie numeriche */}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-[11px] font-mono text-slate-400">
+                    Sensori attivi: {[
+                      policy.alertRules.vibrations.enabled,
+                      policy.alertRules.temperatures.enabled,
+                      policy.alertRules.powerCurrent.enabled,
+                      policy.alertRules.plcErrors.enabled,
+                    ].filter(Boolean).length}/4 • Anti-rumore: {antiNoiseInput}x
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowThresholdDetails(prev => !prev)}
+                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-cyan-300 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sliders className="w-3 h-3" />
+                    <span>{showThresholdDetails ? 'Nascondi soglie' : 'Personalizza soglie'}</span>
+                    {showThresholdDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
+
+                {/* 4 Standard Sensor Category Rules (compatti di default) */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {/* Vibrazioni */}
-                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
                     <label className="flex items-center justify-between gap-2 cursor-pointer">
                       <span className="flex items-center gap-2 text-xs font-mono font-bold text-white">
                         <input
@@ -952,16 +1135,16 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           }
                           className="w-4 h-4 accent-cyan-500 rounded cursor-pointer"
                         />
-                        <span>Vibrazioni meccaniche (Cuscinetti / Fasciatore BEMA)</span>
+                        <span>Vibrazioni</span>
                       </span>
-                      <span className="text-[10px] font-mono text-rose-300 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30">
-                        5s Alert
+                      <span className="text-[10px] font-mono text-slate-400">
+                        +{policy.alertRules.vibrations.deltaPct}% / {policy.alertRules.vibrations.maxAbsoluteG}g
                       </span>
                     </label>
-                    {policy.alertRules.vibrations.enabled && (
-                      <div className="grid grid-cols-2 gap-2 pl-6 text-xs font-mono">
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Variazione &gt; +% vs media</span>
+                    {showThresholdDetails && policy.alertRules.vibrations.enabled && (
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono pt-1 border-t border-slate-800/80">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">+% vs media</span>
                           <input
                             type="number"
                             min={1}
@@ -977,11 +1160,11 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
                           />
                         </label>
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Soglia critica assoluta (g)</span>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">Max (g)</span>
                           <input
                             type="number"
                             step="0.05"
@@ -997,7 +1180,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
                           />
                         </label>
                       </div>
@@ -1005,7 +1188,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   </div>
 
                   {/* Temperature */}
-                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
                     <label className="flex items-center justify-between gap-2 cursor-pointer">
                       <span className="flex items-center gap-2 text-xs font-mono font-bold text-white">
                         <input
@@ -1023,16 +1206,16 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           }
                           className="w-4 h-4 accent-cyan-500 rounded cursor-pointer"
                         />
-                        <span>Temperature motori / componenti / inverter</span>
+                        <span>Temperature</span>
                       </span>
-                      <span className="text-[10px] font-mono text-rose-300 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30">
-                        5s Alert
+                      <span className="text-[10px] font-mono text-slate-400">
+                        +{policy.alertRules.temperatures.deltaPct}% / {policy.alertRules.temperatures.maxAbsoluteC}°C
                       </span>
                     </label>
-                    {policy.alertRules.temperatures.enabled && (
-                      <div className="grid grid-cols-2 gap-2 pl-6 text-xs font-mono">
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Variazione &gt; +% vs media</span>
+                    {showThresholdDetails && policy.alertRules.temperatures.enabled && (
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono pt-1 border-t border-slate-800/80">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">+% vs media</span>
                           <input
                             type="number"
                             min={1}
@@ -1048,11 +1231,11 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
                           />
                         </label>
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Soglia critica (°C)</span>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">Max (°C)</span>
                           <input
                             type="number"
                             min={10}
@@ -1067,7 +1250,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
+                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
                           />
                         </label>
                       </div>
@@ -1075,7 +1258,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   </div>
 
                   {/* Assorbimenti Elettrici */}
-                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
                     <label className="flex items-center justify-between gap-2 cursor-pointer">
                       <span className="flex items-center gap-2 text-xs font-mono font-bold text-white">
                         <input
@@ -1093,16 +1276,16 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           }
                           className="w-4 h-4 accent-cyan-500 rounded cursor-pointer"
                         />
-                        <span>Assorbimenti elettrici / Corrente</span>
+                        <span>Energia / Corrente</span>
                       </span>
-                      <span className="text-[10px] font-mono text-rose-300 px-2 py-0.5 rounded bg-rose-500/15 border border-rose-500/30">
-                        5s Alert
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {policy.alertRules.powerCurrent.maxAbsoluteKw}kW / {policy.alertRules.powerCurrent.maxAbsoluteA}A
                       </span>
                     </label>
-                    {policy.alertRules.powerCurrent.enabled && (
-                      <div className="grid grid-cols-3 gap-2 pl-6 text-xs font-mono">
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Variazione &gt; +%</span>
+                    {showThresholdDetails && policy.alertRules.powerCurrent.enabled && (
+                      <div className="grid grid-cols-3 gap-1.5 text-[11px] font-mono pt-1 border-t border-slate-800/80">
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">+%</span>
                           <input
                             type="number"
                             min={1}
@@ -1118,11 +1301,11 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
+                            className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-cyan-200"
                           />
                         </label>
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Max Potenza (kW)</span>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">kW</span>
                           <input
                             type="number"
                             min={1}
@@ -1137,11 +1320,11 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
+                            className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
                           />
                         </label>
-                        <label className="space-y-1">
-                          <span className="text-[10px] text-slate-400 block">Max Corrente (A)</span>
+                        <label className="space-y-0.5">
+                          <span className="text-[10px] text-slate-400 block">A</span>
                           <input
                             type="number"
                             min={1}
@@ -1156,7 +1339,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                                 },
                               }))
                             }
-                            className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
+                            className="w-full px-1.5 py-1 rounded bg-slate-900 border border-slate-700 text-rose-200"
                           />
                         </label>
                       </div>
@@ -1164,7 +1347,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   </div>
 
                   {/* Stati operativi e Codici Errore PLC */}
-                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
+                  <div className="p-2.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2">
                     <label className="flex items-center justify-between gap-2 cursor-pointer">
                       <span className="flex items-center gap-2 text-xs font-mono font-bold text-white">
                         <input
@@ -1182,14 +1365,14 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           }
                           className="w-4 h-4 accent-cyan-500 rounded cursor-pointer"
                         />
-                        <span>Stati operativi e Codici Errore PLC (Blocco / Fermo / Emergenza)</span>
+                        <span>Allarmi / Errori PLC</span>
                       </span>
-                      <span className="text-[10px] font-mono text-amber-300 px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/30">
-                        Istantaneo
+                      <span className="text-[10px] font-mono text-amber-300">
+                        {policy.alertRules.plcErrors.immediateBypassAntiNoise ? 'Istantaneo' : `${antiNoiseInput}x`}
                       </span>
                     </label>
-                    {policy.alertRules.plcErrors.enabled && (
-                      <label className="flex items-center gap-2 pl-6 text-[11px] font-sans text-slate-300 cursor-pointer">
+                    {showThresholdDetails && policy.alertRules.plcErrors.enabled && (
+                      <label className="flex items-center gap-2 text-[11px] font-sans text-slate-300 cursor-pointer pt-1 border-t border-slate-800/80">
                         <input
                           type="checkbox"
                           disabled={isOperator}
@@ -1208,119 +1391,148 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           }
                           className="w-3.5 h-3.5 accent-amber-500 rounded"
                         />
-                        <span>Scatto immediato su codici errore PLC (bypassa filtro anti-rumore)</span>
+                        <span>Scatto immediato (salta anti-rumore)</span>
                       </label>
                     )}
                   </div>
+                </div>
 
-                  {/* Altri parametri custom selezionabili dalla lista del macchinario */}
-                  <div className="p-3 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2.5">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-mono font-bold text-cyan-300">
-                        Altri Parametri Custom Selezionabili (Lista Macchinari)
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400">
-                        {policy.alertRules.customParams.filter(p => p.enabled).length} attivi
-                      </span>
-                    </div>
-
-                    <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1">
-                      {policy.alertRules.customParams.map(item => {
-                        const isPlantMachine = !item.machineKey || activeTopologyKeys.has(item.machineKey);
-                        return (
-                          <div
-                            key={item.key}
-                            className={`p-2 rounded-lg border text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                              item.enabled
-                                ? 'bg-cyan-950/20 border-cyan-500/40 text-white'
-                                : 'bg-slate-900/70 border-slate-800 text-slate-400'
-                            }`}
-                          >
-                            <label className="flex items-center gap-2 cursor-pointer min-w-0">
-                              <input
-                                type="checkbox"
-                                disabled={isOperator}
-                                checked={item.enabled}
-                                onChange={() => handleToggleCustomParam(item.key)}
-                                className="w-3.5 h-3.5 accent-cyan-500 rounded shrink-0"
-                              />
-                              <span className="truncate">{item.label}</span>
-                              {isPlantMachine && item.machineKey && (
-                                <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
-                                  In impianto
-                                </span>
-                              )}
-                            </label>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <span className="text-[10px] text-slate-400">+%</span>
-                              <input
-                                type="number"
-                                min={1}
-                                max={500}
-                                disabled={isOperator || !item.enabled}
-                                value={item.deltaPct}
-                                onChange={e => handleUpdateCustomParam(item.key, 'deltaPct', e.target.value)}
-                                className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-200 text-center text-[11px] disabled:opacity-40"
-                              />
-                              <span className="text-[10px] text-slate-400">Max</span>
-                              <input
-                                type="number"
-                                step="any"
-                                placeholder="-"
-                                disabled={isOperator || !item.enabled}
-                                value={item.maxAbsolute ?? ''}
-                                onChange={e => handleUpdateCustomParam(item.key, 'maxAbsolute', e.target.value)}
-                                className="w-16 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-rose-200 text-center text-[11px] disabled:opacity-40"
-                              />
-                              <button
-                                type="button"
-                                disabled={isOperator}
-                                onClick={() => handleRemoveCustomParam(item.key)}
-                                title="Rimuovi parametro custom"
-                                className="p-1 text-slate-500 hover:text-rose-400 disabled:opacity-30 cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {!isOperator && (
-                      <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs font-mono">
-                        <input
-                          type="text"
-                          placeholder="Tag PLC (es. pressioneOlio)"
-                          value={newParamKey}
-                          onChange={e => setNewParamKey(e.target.value)}
-                          className="sm:col-span-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200"
-                        />
-                        <input
-                          type="text"
-                          placeholder="Etichetta descrittiva"
-                          value={newParamLabel}
-                          onChange={e => setNewParamLabel(e.target.value)}
-                          className="sm:col-span-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200"
-                        />
-                        <input
-                          type="number"
-                          placeholder="+%"
-                          value={newParamDelta}
-                          onChange={e => setNewParamDelta(Number(e.target.value) || 20)}
-                          className="sm:col-span-2 px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-cyan-200"
-                        />
-                        <button
-                          type="button"
-                          onClick={handleAddCustomParam}
-                          className="sm:col-span-2 px-2.5 py-1.5 rounded bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/40 text-cyan-200 font-bold flex items-center justify-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                          <span>Aggiungi</span>
-                        </button>
-                      </div>
-                    )}
+                {/* Anti-noise compatto visibile solo in Personalizza soglie */}
+                {showThresholdDetails && (
+                  <div className="p-2.5 rounded-xl bg-slate-950 border border-cyan-500/30 flex items-center justify-between gap-3 text-xs font-mono">
+                    <span className="text-cyan-300 flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-cyan-400" />
+                      <span>Letture consecutive anti-rumore (x5s):</span>
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10}
+                      disabled={isOperator}
+                      value={antiNoiseInput}
+                      onChange={e => setAntiNoiseInput(Math.max(1, Math.min(10, parseInt(e.target.value, 10) || 1)))}
+                      className="w-16 text-center py-1 rounded-lg bg-slate-900 border border-slate-700 text-white font-bold disabled:opacity-50"
+                    />
                   </div>
+                )}
+
+                {/* Accordion Opzioni Avanzate (Parametri Custom / Tag PLC) — chiuso di default */}
+                <div className="rounded-xl bg-slate-950/80 border border-slate-800 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowAdvancedCustomParams(prev => !prev)}
+                    className="w-full px-3 py-2.5 flex items-center justify-between text-xs font-mono text-slate-300 hover:bg-slate-900/70 transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2 font-bold text-cyan-300">
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Opzioni Avanzate (Parametri Custom / Tag PLC)</span>
+                    </span>
+                    <span className="flex items-center gap-2 text-[11px] text-slate-400">
+                      <span>{policy.alertRules.customParams.filter(p => p.enabled).length} attivi</span>
+                      {showAdvancedCustomParams ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                    </span>
+                  </button>
+
+                  {showAdvancedCustomParams && (
+                    <div className="p-3 pt-2 border-t border-slate-800 space-y-2.5">
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {policy.alertRules.customParams.map(item => {
+                          const isPlantMachine = !item.machineKey || activeTopologyKeys.has(item.machineKey);
+                          return (
+                            <div
+                              key={item.key}
+                              className={`p-2 rounded-lg border text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
+                                item.enabled
+                                  ? 'bg-cyan-950/20 border-cyan-500/40 text-white'
+                                  : 'bg-slate-900/70 border-slate-800 text-slate-400'
+                              }`}
+                            >
+                              <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                                <input
+                                  type="checkbox"
+                                  disabled={isOperator}
+                                  checked={item.enabled}
+                                  onChange={() => handleToggleCustomParam(item.key)}
+                                  className="w-3.5 h-3.5 accent-cyan-500 rounded shrink-0"
+                                />
+                                <span className="truncate">{item.label}</span>
+                                {isPlantMachine && item.machineKey && (
+                                  <span className="px-1.5 py-0.5 rounded text-[9px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 shrink-0">
+                                    In impianto
+                                  </span>
+                                )}
+                              </label>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <span className="text-[10px] text-slate-400">+%</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={500}
+                                  disabled={isOperator || !item.enabled}
+                                  value={item.deltaPct}
+                                  onChange={e => handleUpdateCustomParam(item.key, 'deltaPct', e.target.value)}
+                                  className="w-14 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-cyan-200 text-center text-[11px] disabled:opacity-40"
+                                />
+                                <span className="text-[10px] text-slate-400">Max</span>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  placeholder="-"
+                                  disabled={isOperator || !item.enabled}
+                                  value={item.maxAbsolute ?? ''}
+                                  onChange={e => handleUpdateCustomParam(item.key, 'maxAbsolute', e.target.value)}
+                                  className="w-16 px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-rose-200 text-center text-[11px] disabled:opacity-40"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={isOperator}
+                                  onClick={() => handleRemoveCustomParam(item.key)}
+                                  title="Rimuovi parametro custom"
+                                  className="p-1 text-slate-500 hover:text-rose-400 disabled:opacity-30 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      {!isOperator && (
+                        <div className="pt-2 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs font-mono">
+                          <input
+                            type="text"
+                            placeholder="Tag PLC (es. pressioneOlio)"
+                            value={newParamKey}
+                            onChange={e => setNewParamKey(e.target.value)}
+                            className="sm:col-span-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200"
+                          />
+                          <input
+                            type="text"
+                            placeholder="Etichetta descrittiva"
+                            value={newParamLabel}
+                            onChange={e => setNewParamLabel(e.target.value)}
+                            className="sm:col-span-4 px-2.5 py-1.5 rounded bg-slate-900 border border-slate-700 text-slate-200"
+                          />
+                          <input
+                            type="number"
+                            placeholder="+%"
+                            value={newParamDelta}
+                            onChange={e => setNewParamDelta(Number(e.target.value) || 20)}
+                            className="sm:col-span-2 px-2 py-1.5 rounded bg-slate-900 border border-slate-700 text-cyan-200"
+                          />
+                          <button
+                            type="button"
+                            onClick={handleAddCustomParam}
+                            className="sm:col-span-2 px-2.5 py-1.5 rounded bg-cyan-600/30 hover:bg-cyan-600/50 border border-cyan-500/40 text-cyan-200 font-bold flex items-center justify-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Aggiungi</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1331,7 +1543,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                     <div className="flex items-center justify-between gap-2">
                       <h4 className="text-xs sm:text-sm font-mono font-bold text-cyan-300 flex items-center gap-2">
                         <Clock className="w-4 h-4 text-cyan-400" />
-                        <span>Riepilogo Regolare Normale (≥ 20 Minuti)</span>
+                        <span>Riepilogo Regolare Normale (≥ 20m)</span>
                       </h4>
                       <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
                         Min. 20 min
@@ -2077,18 +2289,41 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
 
                 {weeklyFeedback && (
                   <div
-                    className={`p-3 rounded-xl border text-xs font-mono flex items-start gap-2 ${
+                    className={`p-3 rounded-xl border text-xs font-mono flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
                       weeklyFeedback.success
                         ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-300'
                         : 'bg-amber-950/30 border-amber-500/40 text-amber-200'
                     }`}
                   >
-                    {weeklyFeedback.success ? (
-                      <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                    <div className="flex items-start gap-2">
+                      {weeklyFeedback.success ? (
+                        <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      )}
+                      <span>{weeklyFeedback.message}</span>
+                    </div>
+                    {weeklyFeedback.reportId && (
+                      <button
+                        type="button"
+                        disabled={downloadingPdfId === weeklyFeedback.reportId}
+                        onClick={() =>
+                          void handleDownloadWeeklyPdf(
+                            weeklyFeedback.reportId!,
+                            weeklyFeedback.stabilimentoId || activeTenant.id,
+                            weeklyFeedback.weekEndIso
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-lg bg-purple-600/40 hover:bg-purple-600/60 text-white border border-purple-400/50 font-bold flex items-center gap-1.5 self-start sm:self-center shrink-0 cursor-pointer disabled:opacity-50"
+                      >
+                        {downloadingPdfId === weeklyFeedback.reportId ? (
+                          <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Download className="w-3.5 h-3.5" />
+                        )}
+                        <span>Scarica PDF Subito</span>
+                      </button>
                     )}
-                    <span>{weeklyFeedback.message}</span>
                   </div>
                 )}
 
@@ -2123,14 +2358,21 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                           </div>
                         </div>
 
-                        <a
-                          href={`/api/reports/weekly/${encodeURIComponent(rep.id)}/pdf`}
-                          download={`Report_Settimanale_${rep.stabilimentoId}.pdf`}
-                          className="px-3 py-1.5 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 font-bold flex items-center gap-1.5 self-start sm:self-center shrink-0"
+                        <button
+                          type="button"
+                          disabled={downloadingPdfId === rep.id}
+                          onClick={() =>
+                            void handleDownloadWeeklyPdf(rep.id, rep.stabilimentoId, rep.weekEndIso)
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-purple-600/30 hover:bg-purple-600/50 text-purple-200 border border-purple-500/40 font-bold flex items-center gap-1.5 self-start sm:self-center shrink-0 cursor-pointer disabled:opacity-50"
                         >
-                          <Download className="w-3.5 h-3.5" />
+                          {downloadingPdfId === rep.id ? (
+                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5" />
+                          )}
                           <span>Scarica PDF</span>
-                        </a>
+                        </button>
                       </div>
                     ))}
                   </div>

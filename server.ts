@@ -760,7 +760,7 @@ async function startServer() {
       (baieWarn ? 1 : 0) +
       (powerWarn ? 1 : 0);
 
-    const normaliCount = Math.max(0, 21 - criticiCount - attenzioneCount);
+    const normaliCount = Math.max(0, 27 - criticiCount - attenzioneCount);
     const health = Math.max(30, Math.min(99, 100 - (criticiCount * 20 + attenzioneCount * 6)));
     const oee = Math.round(health * 0.94);
 
@@ -1729,7 +1729,7 @@ async function startServer() {
           oee: Math.round(avgNum(r => finiteOr(r.oee, 80))),
           criticiCount: Math.round(maxNum(r => finiteOr(r.criticiCount, 0))),
           attenzioneCount: Math.round(maxNum(r => finiteOr(r.attenzioneCount, 0))),
-          normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 21))),
+          normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 27))),
           throughputPalletOra: Math.round(avgNum(r => finiteOr(r.throughputPalletOra, 80))),
           potenzaAssorbitaKw: Math.round(avgNum(r => finiteOr(r.potenzaAssorbitaKw, 88))),
           macchinari: {
@@ -2014,7 +2014,8 @@ async function startServer() {
         onAnnualHistoryCompacted: compactAnnualHistoryAfterWeeklyEmail,
       });
 
-      return res.status(result.success ? 200 : 200).json(result);
+      const smtpConfigured = Boolean(String(process.env.SMTP_HOST || '').trim());
+      return res.status(200).json({ ...result, smtpConfigured });
     } catch (err: any) {
       return res.status(500).json({
         success: false,
@@ -2027,14 +2028,25 @@ async function startServer() {
 
   app.get('/api/reports/weekly/:id/pdf', async (req: Request, res: Response) => {
     try {
-      const report = await getWeeklyReportByIdSql(String(req.params.id || ''));
+      const reportId = String(req.params.id || '').trim();
+      if (!reportId || reportId.length > 160 || !/^[a-zA-Z0-9_-]+$/.test(reportId)) {
+        return res.status(400).json({ success: false, error: 'Identificativo report non valido.' });
+      }
+      const report = await getWeeklyReportByIdSql(reportId);
       if (!report || !report.pdfBase64) {
         return res.status(404).json({ success: false, error: 'Report PDF non trovato.' });
       }
       const pdfBuf = Buffer.from(report.pdfBase64, 'base64');
+      if (pdfBuf.length < 5 || pdfBuf.subarray(0, 5).toString('ascii') !== '%PDF-') {
+        return res.status(500).json({ success: false, error: 'Il file PDF archiviato non è valido o risulta corrotto. Rigenera il report.' });
+      }
+      const safePlant = String(report.stabilimentoId || 'impianto').replace(/[^a-zA-Z0-9_-]/g, '_');
       const dateTag = String(report.weekEndIso || '').slice(0, 10) || 'report';
       res.setHeader('Content-Type', 'application/pdf');
-      res.setHeader('Content-Disposition', `attachment; filename="Report_Settimanale_${report.stabilimentoId}_${dateTag}.pdf"`);
+      res.setHeader('Content-Length', String(pdfBuf.length));
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', `attachment; filename="Report_Settimanale_${safePlant}_${dateTag}.pdf"`);
       return res.send(pdfBuf);
     } catch (err: any) {
       return res.status(500).json({ success: false, error: 'Errore download PDF: ' + (err?.message || err) });

@@ -610,7 +610,7 @@ export class PlantTelemetryHistoryService {
         oee: Math.round(avgNum(r => finiteOr(r.oee, 80))),
         criticiCount: Math.round(maxNum(r => finiteOr(r.criticiCount, 0))),
         attenzioneCount: Math.round(maxNum(r => finiteOr(r.attenzioneCount, 0))),
-        normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 21))),
+        normaliCount: Math.round(minNum(r => finiteOr(r.normaliCount, 27))),
         throughputPalletOra: Math.round(avgNum(r => finiteOr(r.throughputPalletOra, 80))),
         potenzaAssorbitaKw: Math.round(avgNum(r => finiteOr(r.potenzaAssorbitaKw, 88))),
         macchinari: {
@@ -727,7 +727,7 @@ export class PlantTelemetryHistoryService {
         const baseHealth = 88 + Math.sin(idx * 0.7) * 7;
         const critici = (idx === 4 || idx === 10) ? 1 : 0;
         const attenzione = (idx === 2 || idx === 7 || idx === 11) ? 2 : (critici > 0 ? 1 : 0);
-        const normali = 21 - critici - attenzione;
+        const normali = 27 - critici - attenzione;
         const health = Math.round(Math.max(68, Math.min(99, baseHealth - critici * 15 - attenzione * 5)));
         const oee = Math.round(health * 0.93);
 

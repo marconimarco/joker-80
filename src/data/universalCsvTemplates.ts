@@ -1,7 +1,7 @@
 /**
  * Registro canonico dei 10 Template CSV Universali per JOKER 80 / SM.I.LE80.
  * Consolida tutti i costruttori mondiali (G1-G4) e tutti gli asset storici Elettric80 / Bema
- * in esattamente 10 schemi normalizzati con proiezione automatica sui parametri dei 21 calcoli quantistici.
+ * in esattamente 10 schemi normalizzati con proiezione automatica sui parametri dei 27 calcoli quantistici.
  */
 
 export type UniversalCsvTemplateCode =

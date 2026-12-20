@@ -1,5 +1,5 @@
 /**
- * Repository ufficiale dei codici Python / CUDA-Q per i 21 calcoli quantistici SM.I.LE80.
+ * Repository ufficiale dei codici Python / CUDA-Q per i 27 calcoli quantistici SM.I.LE80.
  * Conforme alle specifiche hardware NVIDIA Grace Hopper GH200 (cuStateVec / cuTensorNet)
  * e standard di telemetria industriale OT NIS2 / IEC 62443.
  */

@@ -259,7 +259,7 @@ export function generatePlantFinalReportCsv(opts: PlantFinalReportOptions): stri
       finiteOr(r.oee, 80),
       finiteOr(r.criticiCount, 0),
       finiteOr(r.attenzioneCount, 0),
-      finiteOr(r.normaliCount, 21),
+      finiteOr(r.normaliCount, 27),
       finiteOr(r.throughputPalletOra, 80),
       finiteOr(r.potenzaAssorbitaKw, 88),
       escapeCsv(opts.scopeLevel === 'macchinario' ? mInfo.label : 'Vibrazione Bema'),

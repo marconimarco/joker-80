@@ -272,7 +272,7 @@ async function runTests() {
         oee: 86,
         criticiCount: 0,
         attenzioneCount: 0,
-        normaliCount: 21,
+        normaliCount: 27,
         throughputPalletOra: 112,
         potenzaAssorbitaKw: 95,
         macchinari: {},
