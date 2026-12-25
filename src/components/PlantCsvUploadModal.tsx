@@ -205,6 +205,18 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     return resolveOemCsvPresetForMachine(selectedMachineObj);
   }, [selectedMachineObj]);
 
+  const selectedTemplateSpec = UNIVERSAL_CSV_TEMPLATES[selectedTemplateDownload];
+  const selectedTemplatePreview = useMemo(() => {
+    const csv = buildSampleCsvForUniversalTemplate(selectedTemplateDownload, selectedTemplateStream, ';');
+    const lines = csv
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const headers = lines[0] ? lines[0].split(';') : [];
+    const rows = lines.slice(1, 4).map((line) => line.split(';'));
+    return { headers, rows };
+  }, [selectedTemplateDownload, selectedTemplateStream]);
+
   if (!isOpen) return null;
 
   const handleDownloadSampleType1 = () => {
@@ -267,18 +279,6 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
-
-  const selectedTemplateSpec = UNIVERSAL_CSV_TEMPLATES[selectedTemplateDownload];
-  const selectedTemplatePreview = useMemo(() => {
-    const csv = buildSampleCsvForUniversalTemplate(selectedTemplateDownload, selectedTemplateStream, ';');
-    const lines = csv
-      .split(/\r?\n/)
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const headers = lines[0] ? lines[0].split(';') : [];
-    const rows = lines.slice(1, 4).map((line) => line.split(';'));
-    return { headers, rows };
-  }, [selectedTemplateDownload, selectedTemplateStream]);
 
   const handleDownloadOemPreset = (preset: OemCsvPreset, stream: UniversalStreamType) => {
     const csvContent = buildOemPresetCsvContent(preset, selectedMachineObj, stream);

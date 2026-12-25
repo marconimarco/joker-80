@@ -1084,6 +1084,105 @@ export function mapMachineTipoToNodeKey(tipo: string, nome = ''): PlantNodeType 
     return 'RAPTOR';
   }
 
+  if (
+    t.includes('SMART_TRACK') ||
+    t.includes('XTS') ||
+    t.includes('XPLANAR') ||
+    t.includes('ACOPOSTRAK') ||
+    t.includes('ITRAK') ||
+    t.includes('FLOW6D') ||
+    n.includes('smart track') ||
+    n.includes('motore lineare') ||
+    n.includes('levitazione') ||
+    n.includes('xts') ||
+    n.includes('xplanar') ||
+    n.includes('acopostrak') ||
+    n.includes('itrak')
+  ) {
+    return 'SMART_TRACK';
+  }
+
+  if (
+    t.includes('MACCHIN') && t.includes('OEM') ||
+    t.includes('PRESS') ||
+    t.includes('CNC') ||
+    t.includes('ESTRUS') ||
+    t.includes('FORNO') ||
+    n.includes('pressa') ||
+    n.includes('sacmi') ||
+    n.includes('bühler') ||
+    n.includes('buhler') ||
+    n.includes('trumpf') ||
+    n.includes('krones') ||
+    n.includes('mandrino') ||
+    n.includes('cnc')
+  ) {
+    return 'MACCHINE_OEM';
+  }
+
+  if (
+    t.includes('FLUIDI') ||
+    t.includes('POMPA') ||
+    t.includes('PNEUMAT') ||
+    t.includes('VALVOL') ||
+    n.includes('pompa') ||
+    n.includes('fluidi') ||
+    n.includes('pneumat') ||
+    n.includes('festo') ||
+    n.includes('smc') ||
+    n.includes('gea') ||
+    n.includes('bürkert') ||
+    n.includes('parker') ||
+    n.includes('compressore')
+  ) {
+    return 'FLUIDI_PROCESSO';
+  }
+
+  if (
+    t.includes('STRUMENT') ||
+    t.includes('ANALIZZ') ||
+    t.includes('CORIOLIS') ||
+    t.includes('SENSORE_CAMPO') ||
+    n.includes('coriolis') ||
+    n.includes('endress') ||
+    n.includes('vega') ||
+    n.includes('krohne') ||
+    n.includes('wika') ||
+    n.includes('strumentazione') ||
+    n.includes('analizzatore') ||
+    n.includes('sensore ph')
+  ) {
+    return 'STRUMENTAZIONE';
+  }
+
+  if (
+    t.includes('CONTROLLO_SW') ||
+    t.includes('PLC') ||
+    t.includes('DCS') ||
+    t.includes('SCADA') ||
+    t.includes('FIELDBUS') ||
+    n.includes('plc') ||
+    n.includes('dcs') ||
+    n.includes('scada') ||
+    n.includes('profinet') ||
+    n.includes('ethercat') ||
+    n.includes('controllore') ||
+    n.includes('quadro elettrico')
+  ) {
+    return 'CONTROLLO_SW';
+  }
+
+  if (
+    t.includes('ORCHESTRAZIONE') ||
+    t.includes('END_TO_END') ||
+    t.includes('OEE_HUB') ||
+    n.includes('orchestrazione') ||
+    n.includes('end-to-end') ||
+    n.includes('coordinatore impianto')
+  ) {
+    return 'ORCHESTRAZIONE_END_TO_END';
+  }
+
   return 'QUALITA_TRACCIABILITA';
 }
 

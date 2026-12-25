@@ -286,6 +286,41 @@ async function startServer() {
   }
 
   let activeGatewayClient: ConnectedGatewayClient | null = null;
+  const gatewayClientsByPlant = new Map<string, ConnectedGatewayClient>();
+  const normalizeGatewayPlantKey = (raw?: string) =>
+    String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+  const gatewayClientsFilePath = path.join(path.resolve(process.cwd(), 'data'), 'gateway_clients.json');
+  const loadGatewayClientsFromDisk = () => {
+    try {
+      if (!fs.existsSync(gatewayClientsFilePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(gatewayClientsFilePath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        const byPlant = parsed.byPlant && typeof parsed.byPlant === 'object' ? parsed.byPlant : {};
+        for (const [k, v] of Object.entries(byPlant)) {
+          if (v && typeof v === 'object') {
+            gatewayClientsByPlant.set(normalizeGatewayPlantKey(k), v as ConnectedGatewayClient);
+          }
+        }
+        if (parsed.active && typeof parsed.active === 'object') {
+          activeGatewayClient = parsed.active as ConnectedGatewayClient;
+        }
+      }
+    } catch {}
+  };
+  const saveGatewayClientsToDisk = () => {
+    try {
+      const dir = path.dirname(gatewayClientsFilePath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const byPlant: Record<string, ConnectedGatewayClient> = {};
+      for (const [k, v] of gatewayClientsByPlant.entries()) byPlant[k] = v;
+      fs.writeFileSync(
+        gatewayClientsFilePath,
+        JSON.stringify({ active: activeGatewayClient, byPlant }, null, 2),
+        'utf-8'
+      );
+    } catch {}
+  };
+  loadGatewayClientsFromDisk();
 
   // In-memory buffer for telemetry received from local machines (e.g. PC local Smile80 node)
   const ingestedTelemetryLog: Array<{
@@ -334,6 +369,123 @@ async function startServer() {
   const gatewayConfigDir = path.resolve(process.cwd(), 'data');
   const gatewayConfigPath = path.join(gatewayConfigDir, 'gateway_config.json');
   const annualHistoryPath = path.join(gatewayConfigDir, 'telemetry_history_annual.json');
+  const sourceRoutingPath = path.join(gatewayConfigDir, 'plant_source_routing.json');
+
+  interface SourceRoutingRule {
+    id: string;
+    pattern: string;
+    machineInstanceId: string;
+    machineName?: string;
+    encyclopediaId?: string | null;
+    createdAt: string;
+  }
+  interface UnassignedSpoolFile {
+    relativePath: string;
+    filename: string;
+    detectedOemPresetId?: string | null;
+    detectedTemplateCode?: string | null;
+    sampleColumns: string[];
+    rowCount: number;
+    firstSeenAt: string;
+    lastSeenAt: string;
+  }
+  interface SourceRoutingStore {
+    rulesByPlant: Record<string, SourceRoutingRule[]>;
+    unassignedByPlant: Record<string, UnassignedSpoolFile[]>;
+  }
+
+  let sourceRoutingStore: SourceRoutingStore = { rulesByPlant: {}, unassignedByPlant: {} };
+  try {
+    if (fs.existsSync(sourceRoutingPath)) {
+      const parsed = JSON.parse(fs.readFileSync(sourceRoutingPath, 'utf-8'));
+      if (parsed && typeof parsed === 'object') {
+        sourceRoutingStore = {
+          rulesByPlant: parsed.rulesByPlant && typeof parsed.rulesByPlant === 'object' ? parsed.rulesByPlant : {},
+          unassignedByPlant: parsed.unassignedByPlant && typeof parsed.unassignedByPlant === 'object' ? parsed.unassignedByPlant : {},
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[Source Routing] Errore lettura file routing:', err);
+  }
+
+  function persistSourceRoutingStore() {
+    try {
+      if (!fs.existsSync(gatewayConfigDir)) {
+        fs.mkdirSync(gatewayConfigDir, { recursive: true });
+      }
+      fs.writeFileSync(sourceRoutingPath, JSON.stringify(sourceRoutingStore, null, 2), 'utf-8');
+    } catch (err) {
+      console.warn('[Source Routing] Errore salvataggio file routing:', err);
+    }
+  }
+
+  function getRoutingRulesForPlant(plantId: string): SourceRoutingRule[] {
+    return Array.isArray(sourceRoutingStore.rulesByPlant[plantId]) ? sourceRoutingStore.rulesByPlant[plantId] : [];
+  }
+
+  function getUnassignedFilesForPlant(plantId: string): UnassignedSpoolFile[] {
+    return Array.isArray(sourceRoutingStore.unassignedByPlant[plantId]) ? sourceRoutingStore.unassignedByPlant[plantId] : [];
+  }
+
+  function matchSourceRoutingRule(plantId: string, relPath?: string): SourceRoutingRule | undefined {
+    if (!relPath) return undefined;
+    const normRel = String(relPath).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!normRel) return undefined;
+    const normRelLc = normRel.toLowerCase();
+    const parts = normRel.split('/').filter(Boolean);
+    const folders = parts.slice(0, -1).map(p => p.toLowerCase());
+    const fnameLc = (parts[parts.length - 1] || '').toLowerCase();
+    const stemLc = fnameLc.replace(/\.[^.]+$/, '');
+    const rules = getRoutingRulesForPlant(plantId);
+    for (const rule of rules) {
+      const patRaw = String(rule.pattern || '').trim().replace(/\\/g, '/').toLowerCase();
+      if (!patRaw) continue;
+      const patClean = patRaw.replace(/^\/+|\/+$/g, '');
+      if (!patClean) continue;
+      if (patRaw.endsWith('/') && (normRelLc.startsWith(patClean + '/') || folders.includes(patClean))) return rule;
+      if (patClean === normRelLc || patClean === fnameLc || patClean === stemLc) return rule;
+      if (folders.includes(patClean)) return rule;
+      if (patClean.length >= 3 && (normRelLc.startsWith(patClean) || fnameLc.startsWith(patClean) || normRelLc.includes(patClean))) return rule;
+    }
+    return undefined;
+  }
+
+  function recordUnassignedCsvFile(plantId: string, meta: Omit<UnassignedSpoolFile, 'firstSeenAt' | 'lastSeenAt'>) {
+    const cleanRel = String(meta.relativePath || meta.filename || '').trim().replace(/\\/g, '/');
+    if (!cleanRel) return;
+    if (matchSourceRoutingRule(plantId, cleanRel)) return;
+    const list = getUnassignedFilesForPlant(plantId).slice();
+    const nowIso = new Date().toISOString();
+    const idx = list.findIndex(f => f.relativePath.toLowerCase() === cleanRel.toLowerCase());
+    if (idx >= 0) {
+      list[idx] = {
+        ...list[idx],
+        ...meta,
+        relativePath: cleanRel,
+        lastSeenAt: nowIso,
+      };
+    } else {
+      list.unshift({
+        ...meta,
+        relativePath: cleanRel,
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+      });
+    }
+    sourceRoutingStore.unassignedByPlant[plantId] = list.slice(0, 50);
+    persistSourceRoutingStore();
+  }
+
+  function pruneMatchedUnassignedFiles(plantId: string) {
+    const list = getUnassignedFilesForPlant(plantId);
+    if (list.length === 0) return;
+    const remaining = list.filter(f => !matchSourceRoutingRule(plantId, f.relativePath));
+    if (remaining.length !== list.length) {
+      sourceRoutingStore.unassignedByPlant[plantId] = remaining;
+      persistSourceRoutingStore();
+    }
+  }
   const ONE_YEAR_MS = 366 * 24 * 3600 * 1000;
   const MAX_ANNUAL_RECORDS = 10000;
 
@@ -497,10 +649,78 @@ async function startServer() {
         azienda: meta.azienda,
         plantTopology: (meta.topologyJson || undefined) as any,
       });
-      return res.json({ success: true, ...manifest });
+      return res.json({
+        success: true,
+        ...manifest,
+        sourceRoutingRules: getRoutingRulesForPlant(meta.id),
+      });
     } catch (err: any) {
       return res.status(500).json({ success: false, error: err?.message || 'Errore generazione manifest' });
     }
+  });
+
+  app.get('/api/daemon/routing-rules', (req: Request, res: Response) => {
+    const plantId = String(req.query.plantId || 'barilla').trim().slice(0, 120);
+    return res.json({
+      success: true,
+      plantId,
+      rules: getRoutingRulesForPlant(plantId),
+      unassignedFiles: getUnassignedFilesForPlant(plantId),
+    });
+  });
+
+  app.post('/api/daemon/routing-rules', (req: Request, res: Response) => {
+    const plantId = String(req.body?.plantId || 'barilla').trim().slice(0, 120);
+    const pattern = String(req.body?.pattern || '').trim().slice(0, 200);
+    const machineInstanceId = String(req.body?.machineInstanceId || '').trim().slice(0, 120);
+    const machineName = String(req.body?.machineName || machineInstanceId).trim().slice(0, 160);
+    const encyclopediaId = req.body?.encyclopediaId ? String(req.body.encyclopediaId).trim().slice(0, 80) : null;
+    if (!pattern || pattern.length < 2 || !machineInstanceId) {
+      return res.status(400).json({
+        success: false,
+        error: 'Inserisci un nome file/sottocartella valido (almeno 2 caratteri) e seleziona una macchina.',
+      });
+    }
+    const existing = getRoutingRulesForPlant(plantId).slice();
+    const normPat = pattern.replace(/\\/g, '/').toLowerCase();
+    const idx = existing.findIndex(r => r.pattern.replace(/\\/g, '/').toLowerCase() === normPat);
+    const ruleObj: SourceRoutingRule = {
+      id: idx >= 0 ? existing[idx].id : `rr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      pattern: pattern.replace(/\\/g, '/'),
+      machineInstanceId,
+      machineName,
+      encyclopediaId,
+      createdAt: new Date().toISOString(),
+    };
+    if (idx >= 0) existing[idx] = ruleObj;
+    else existing.unshift(ruleObj);
+    sourceRoutingStore.rulesByPlant[plantId] = existing.slice(0, 200);
+    pruneMatchedUnassignedFiles(plantId);
+    persistSourceRoutingStore();
+    return res.json({
+      success: true,
+      plantId,
+      rule: ruleObj,
+      rules: getRoutingRulesForPlant(plantId),
+      unassignedFiles: getUnassignedFilesForPlant(plantId),
+    });
+  });
+
+  app.delete('/api/daemon/routing-rules', (req: Request, res: Response) => {
+    const plantId = String(req.query.plantId || req.body?.plantId || 'barilla').trim().slice(0, 120);
+    const ruleId = String(req.query.ruleId || req.body?.ruleId || '').trim().slice(0, 120);
+    if (!ruleId) {
+      return res.status(400).json({ success: false, error: 'ruleId mancante.' });
+    }
+    const remaining = getRoutingRulesForPlant(plantId).filter(r => r.id !== ruleId);
+    sourceRoutingStore.rulesByPlant[plantId] = remaining;
+    persistSourceRoutingStore();
+    return res.json({
+      success: true,
+      plantId,
+      rules: remaining,
+      unassignedFiles: getUnassignedFilesForPlant(plantId),
+    });
   });
 
   interface DaemonPlantCacheEntry {
@@ -512,12 +732,13 @@ async function startServer() {
     fileSignature?: string;
     dataSourceLabel?: string;
     inputs: Record<string, any>;
+    machineOverrides?: Record<string, any>;
     packet: any;
   }
 
   const latestDaemonByPlant = new Map<string, DaemonPlantCacheEntry>();
 
-  function extractDaemonCalcInputs(record: any, payload: any): {
+  function extractDaemonCalcInputs(record: any, payload: any, plantMeta?: { id?: string; topologyJson?: any }): {
     extracted: Record<string, any>;
     csvDetectedFormats: string[];
     extractedByMachine: Record<string, any>;
@@ -583,13 +804,54 @@ async function startServer() {
     if (Array.isArray(payload?.csvFiles)) {
       for (const item of payload.csvFiles) {
         if (item && typeof item.content === 'string' && item.content.trim()) {
-          csvEntries.push({ content: item.content, name: item.name || item.fileName });
+          csvEntries.push({
+            content: item.content,
+            name: item.relativePath || item.name || item.fileName || item.filename,
+          });
         }
       }
     }
+    const plantIdForRouting = String(plantMeta?.id || record?.plantId || payload?.plantId || 'barilla').trim();
+    const plantTopologyMachines: Array<{ id: string; nome: string; categoria: string; encyclopediaId?: string; templateCsv?: string }> = [];
+    const topoMacs = plantMeta?.topologyJson?.macchinari;
+    if (Array.isArray(topoMacs)) {
+      for (const m of topoMacs) {
+        if (m?.id) {
+          plantTopologyMachines.push({
+            id: String(m.id),
+            nome: String(m.nome || m.id),
+            categoria: String(m.tipo || 'ALTRO'),
+            encyclopediaId: m.encyclopediaId ? String(m.encyclopediaId) : undefined,
+            templateCsv: m.templateCsv ? String(m.templateCsv) : undefined,
+          });
+        }
+      }
+    }
+    if (Array.isArray(payload?.plantMachines)) {
+      for (const pm of payload.plantMachines) {
+        if (pm?.id && !plantTopologyMachines.some(x => x.id === pm.id)) plantTopologyMachines.push(pm);
+      }
+    }
+    const buildMachineRefForRule = (rule: SourceRoutingRule) => ({
+      id: rule.machineInstanceId,
+      nome: rule.machineName || rule.machineInstanceId,
+      categoria: rule.encyclopediaId || 'ALTRO',
+      encyclopediaId: rule.encyclopediaId || undefined,
+    });
+
     for (const item of csvEntries) {
       try {
-        const parsed = parsePlantCsvContent(item.content, undefined, undefined, undefined, item.name);
+        const matchedRule = matchSourceRoutingRule(plantIdForRouting, item.name);
+        const refsForParse = matchedRule
+          ? [...plantTopologyMachines, buildMachineRefForRule(matchedRule)]
+          : plantTopologyMachines;
+        const parsed = parsePlantCsvContent(
+          item.content,
+          refsForParse,
+          matchedRule ? matchedRule.machineInstanceId : 'AUTO_DETECT',
+          undefined,
+          item.name
+        );
         if (parsed?.extractedInputs) {
           for (const [k, v] of Object.entries(parsed.extractedInputs)) {
             const norm = parseFlexibleInput(v, k);
@@ -603,8 +865,28 @@ async function startServer() {
           detectedTemplateCode = parsed.detectedUniversalTemplate;
         }
         if (parsed?.extractedByMachine && typeof parsed.extractedByMachine === 'object') {
-          for (const [mKey, bucket] of Object.entries(parsed.extractedByMachine)) {
-            mergeMachineBucket(mKey, bucket);
+          for (const [rawKey, rawBucket] of Object.entries(parsed.extractedByMachine)) {
+            let targetKey = rawKey;
+            let bucket: any = rawBucket;
+            if (targetKey === 'PLANT_GLOBAL' && matchedRule) {
+              targetKey = matchedRule.machineInstanceId;
+              bucket = {
+                ...rawBucket,
+                machineInstanceId: matchedRule.machineInstanceId,
+                encyclopediaId: rawBucket.encyclopediaId || matchedRule.encyclopediaId || undefined,
+              };
+            } else if (targetKey === 'PLANT_GLOBAL' && item.name) {
+              const parts = String(item.name).replace(/\\/g, '/').split('/').filter(Boolean);
+              recordUnassignedCsvFile(plantIdForRouting, {
+                relativePath: String(item.name),
+                filename: parts[parts.length - 1] || String(item.name),
+                detectedOemPresetId: parsed.detectedOemPresetId || null,
+                detectedTemplateCode: parsed.detectedUniversalTemplate || null,
+                sampleColumns: (parsed.columns || []).slice(0, 8),
+                rowCount: Array.isArray(parsed.rows) ? parsed.rows.length : 0,
+              });
+            }
+            mergeMachineBucket(targetKey, bucket);
           }
         }
       } catch (err) {
@@ -613,8 +895,33 @@ async function startServer() {
     }
 
     if (payload?.extractedByMachine && typeof payload.extractedByMachine === 'object') {
-      for (const [mKey, bucket] of Object.entries(payload.extractedByMachine)) {
-        mergeMachineBucket(mKey, bucket);
+      for (const [rawKey, rawBucket] of Object.entries(payload.extractedByMachine)) {
+        const bObj = rawBucket as any;
+        const srcFile = bObj?.sourceFile ? String(bObj.sourceFile) : undefined;
+        let targetKey = rawKey;
+        let bucket = bObj;
+        if (targetKey === 'PLANT_GLOBAL' && srcFile) {
+          const matchedRule = matchSourceRoutingRule(plantIdForRouting, srcFile);
+          if (matchedRule) {
+            targetKey = matchedRule.machineInstanceId;
+            bucket = {
+              ...bObj,
+              machineInstanceId: matchedRule.machineInstanceId,
+              encyclopediaId: bObj?.encyclopediaId || matchedRule.encyclopediaId || undefined,
+            };
+          } else {
+            const parts = srcFile.replace(/\\/g, '/').split('/').filter(Boolean);
+            recordUnassignedCsvFile(plantIdForRouting, {
+              relativePath: srcFile,
+              filename: parts[parts.length - 1] || srcFile,
+              detectedOemPresetId: bObj?.oemPresetId || null,
+              detectedTemplateCode: bObj?.templateCode || null,
+              sampleColumns: Object.keys(bObj?.metrics || {}).slice(0, 8),
+              rowCount: 1,
+            });
+          }
+        }
+        mergeMachineBucket(targetKey, bucket);
       }
     }
 
@@ -1027,6 +1334,10 @@ async function startServer() {
         spoolPath: detectedSpool || activeGatewayClient?.spoolPath,
         networkSharePath: detectedNetworkShare || activeGatewayClient?.networkSharePath
       };
+      if (detectedPlantId) {
+        gatewayClientsByPlant.set(normalizeGatewayPlantKey(String(detectedPlantId)), { ...activeGatewayClient });
+      }
+      saveGatewayClientsToDisk();
 
       console.log(`[Industrial Gateway Handshake] Hardware PC Connesso: ${activeGatewayClient.hostname} (MAC: ${activeGatewayClient.macAddress}) (${activeGatewayClient.osLabel}) da IP ${clientIp}`);
 
@@ -1334,6 +1645,8 @@ async function startServer() {
           if (detectedSpool) activeGatewayClient.spoolPath = detectedSpool;
           if (detectedNetworkShare) activeGatewayClient.networkSharePath = detectedNetworkShare;
         }
+        gatewayClientsByPlant.set(normalizeGatewayPlantKey(plantMeta.id), { ...activeGatewayClient });
+        saveGatewayClientsToDisk();
       }
 
       const hasCsvPayload =
@@ -1392,7 +1705,7 @@ async function startServer() {
         detectedEncyclopediaId,
         detectedMachineInstanceId,
         universalMetrics,
-      } = extractDaemonCalcInputs(record, payload);
+      } = extractDaemonCalcInputs(record, payload, plantMeta);
 
       if (!record.templateCode && detectedTemplateCode) record.templateCode = detectedTemplateCode;
       if (!record.encyclopediaId && detectedEncyclopediaId) record.encyclopediaId = detectedEncyclopediaId;
@@ -1408,6 +1721,21 @@ async function startServer() {
         : undefined;
       const dataSourceLabel = payload.nodeMetadata?.fonteDati || payload.fonteDati || (csvDetectedFormats.length > 0 ? 'CSV Daemon Spool' : `Telemetria ${packetType}`);
 
+      const mergedMachineOverrides: Record<string, any> = {
+        ...(prevDaemonEntry?.machineOverrides || {}),
+      };
+      for (const [mKey, bucket] of Object.entries(extractedByMachine)) {
+        const prevB = mergedMachineOverrides[mKey] || {};
+        mergedMachineOverrides[mKey] = {
+          ...prevB,
+          ...bucket,
+          metrics: {
+            ...(prevB.metrics || {}),
+            ...(bucket?.metrics && typeof bucket.metrics === 'object' ? bucket.metrics : {}),
+          },
+        };
+      }
+
       latestDaemonByPlant.set(plantMeta.id, {
         receivedAtEpoch: Date.now(),
         receivedAt: now,
@@ -1417,6 +1745,7 @@ async function startServer() {
         fileSignature: fileSignature || prevDaemonEntry?.fileSignature,
         dataSourceLabel,
         inputs: mergedDaemonInputs,
+        machineOverrides: mergedMachineOverrides,
         packet: record
       });
 
@@ -1429,7 +1758,7 @@ async function startServer() {
         payload
       );
 
-      if (Object.keys(mergedDaemonInputs).length > 0 || Object.keys(extractedByMachine).length > 0) {
+      if (Object.keys(mergedDaemonInputs).length > 0 || Object.keys(mergedMachineOverrides).length > 0) {
         upsertPlantOverrideSql({
           ownerUid: 'daemon_gateway',
           userId: null,
@@ -1437,7 +1766,7 @@ async function startServer() {
           sourceLabel: dataSourceLabel,
           fileNames: [],
           inputsMap: mergedDaemonInputs,
-          machineOverrides: Object.keys(extractedByMachine).length > 0 ? extractedByMachine : undefined,
+          machineOverrides: Object.keys(mergedMachineOverrides).length > 0 ? mergedMachineOverrides : undefined,
         }).catch((err) => {
           console.warn('[Cloud SQL Daemon Override Warning]', err?.message || err);
         });
@@ -1510,15 +1839,22 @@ async function startServer() {
       ).length;
     }
 
+    const scopedGatewayClient = plantMeta
+      ? gatewayClientsByPlant.get(normalizeGatewayPlantKey(plantMeta.id)) || null
+      : activeGatewayClient;
+    const scopedIsOnline = scopedGatewayClient
+      ? (now - new Date(scopedGatewayClient.lastPingAt).getTime() < timeoutThreshold)
+      : false;
+
     return res.json({
       success: true,
       totalPacketsReceived: ingestedTelemetryLog.length,
       physicalPacketsCount: physicalPackets.length,
       browserSimPacketsCount: browserPackets.length,
-      activeGatewayClient: activeGatewayClient ? {
-        ...activeGatewayClient,
-        isOnline,
-        secondsSinceLastPing: Math.max(0, Math.round((now - new Date(activeGatewayClient.lastPingAt).getTime()) / 1000))
+      activeGatewayClient: scopedGatewayClient ? {
+        ...scopedGatewayClient,
+        isOnline: scopedIsOnline,
+        secondsSinceLastPing: Math.max(0, Math.round((now - new Date(scopedGatewayClient.lastPingAt).getTime()) / 1000))
       } : null,
       latestPacket: ingestedTelemetryLog[0] || null,
       recentPackets: ingestedTelemetryLog.slice(0, 25),
@@ -1526,6 +1862,7 @@ async function startServer() {
         ? latestPredictiveAlerts.filter(a => a.plantId === plantMeta.id).slice(0, 15)
         : latestPredictiveAlerts.slice(0, 15),
       plantLatestDaemonInputs: plantDaemon?.inputs || null,
+      plantLatestMachineOverrides: plantDaemon?.machineOverrides || null,
       plantLatestPacket: plantDaemon?.packet || null,
       plantLatestPacketEpoch: plantDaemon?.receivedAtEpoch || 0,
       plantFileSignature: plantDaemon?.fileSignature || null,
@@ -1537,10 +1874,16 @@ async function startServer() {
   });
 
   // 5b. Telemetry Policy Configuration (Fixed 5s Local Check + >= 20m Normal Summary + Selective Alert Rules)
-  app.get('/api/telemetry/config', (_req: Request, res: Response) => {
+  app.get('/api/telemetry/config', (req: Request, res: Response) => {
+    const reqPlantKey = normalizeGatewayPlantKey(String(req.query.plantId || ''));
+    const knownClient = reqPlantKey ? gatewayClientsByPlant.get(reqPlantKey) : null;
+    const lastPingMs = knownClient?.lastPingAt ? new Date(knownClient.lastPingAt).getTime() : 0;
+    const needsHeartbeat = !knownClient || !lastPingMs || (Date.now() - lastPingMs > 5 * 60 * 1000);
     res.json({
       success: true,
       config: telemetryConfig,
+      handshakeKnown: reqPlantKey ? Boolean(knownClient) : undefined,
+      needsHeartbeat: reqPlantKey ? needsHeartbeat : undefined,
       serverTime: new Date().toISOString()
     });
   });

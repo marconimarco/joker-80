@@ -172,12 +172,27 @@ export default function App() {
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) {
           const d = await res.json();
-          if (d?.plantLatestDaemonInputs && Object.keys(d.plantLatestDaemonInputs).length > 0) {
+          const machineOv =
+            d?.plantLatestMachineOverrides &&
+            typeof d.plantLatestMachineOverrides === 'object' &&
+            Object.keys(d.plantLatestMachineOverrides).length > 0
+              ? d.plantLatestMachineOverrides
+              : undefined;
+          if (machineOv) {
+            try {
+              localStorage.setItem(
+                `joker_machine_telemetry_${activeTenant.id}`,
+                JSON.stringify(machineOv)
+              );
+            } catch {}
+          }
+          if ((d?.plantLatestDaemonInputs && Object.keys(d.plantLatestDaemonInputs).length > 0) || machineOv) {
             await syncPlantOverrideToSql(
               activeTenant.id,
               d.plantDataSourceLabel || 'Demone Locale PC',
               [],
-              d.plantLatestDaemonInputs
+              d.plantLatestDaemonInputs || {},
+              machineOv
             );
           }
         }
@@ -232,6 +247,14 @@ export default function App() {
               localStorage.setItem(
                 `joker_custom_telemetry_${activeTenant.id}`,
                 JSON.stringify(d.plantLatestDaemonInputs)
+              );
+            } catch {}
+          }
+          if (d?.plantLatestMachineOverrides && Object.keys(d.plantLatestMachineOverrides).length > 0) {
+            try {
+              localStorage.setItem(
+                `joker_machine_telemetry_${activeTenant.id}`,
+                JSON.stringify(d.plantLatestMachineOverrides)
               );
             } catch {}
           }
@@ -487,6 +510,8 @@ export default function App() {
             isScanning={isScanning}
             onRefreshScan={() => runAutoTelemetryScan(activeTenant)}
             activeTenant={activeTenant}
+            tenants={tenants}
+            onSelectTenant={handleSelectTenant}
             onOpenCircuit={handleOpenCircuit}
           />
         )}

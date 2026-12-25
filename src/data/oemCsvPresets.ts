@@ -1,5 +1,5 @@
 /**
- * Registro ufficiale dei preset CSV nativi per costruttore/manuale OEM (G1–G4, 63 aziende).
+ * Registro ufficiale dei preset CSV nativi per costruttore/manuale OEM (G1–G4, 66 aziende).
  * Ogni profilo riflette il formato reale esportato dai software di controllo della casa costruttrice
  * (separatore, formato decimale, nomi colonna nativi, origine manuale/software e righe di esempio).
  * Viene condiviso tra:
@@ -27,6 +27,8 @@ export interface OemCsvPreset {
   nativeAliases: Record<string, string>;
   /** Firme univoche (almeno 2 match) per autorilevare automaticamente il profilo OEM */
   signatureColumns: string[];
+  /** Firme univoche opzionali per file CSV di soli allarmi/eventi OEM */
+  alarmSignatureColumns?: string[];
   operatorNote: string;
   sampleRows: Array<Record<string, string | number>>;
   sampleAlarmRows: Array<Record<string, string | number>>;
@@ -159,6 +161,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       pressione_vuoto_bar: 'pressione_vuoto_bar',
     },
     signatureColumns: ['actual_q_0', 'actual_current_0', 'actual_tcp_force_0', 'joint_temperatures_0'],
+    alarmSignatureColumns: ['safety_status', 'robot_mode', 'actual_tcp_force_3', 'joint_temperatures_0'],
     operatorNote: 'Formato ufficiale del manuale UR RTDE (`output_recipe.txt`): usa la virgola e il punto decimale.',
     sampleRows: [
       {
@@ -225,6 +228,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       partcount: 'throughput_pallet_ora',
     },
     signatureColumns: ['programname', 'maxjointtorque_nm', 'cycletime_s', 'partcount'],
+    alarmSignatureColumns: ['robotid', 'opstate', 'alarmtext', 'maxjointtorque_nm'],
     operatorNote: 'File CSV generato da routine KAREL/controller (o collector PC) su memoria UD1: / rete FTP.',
     sampleRows: [
       {
@@ -363,6 +367,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       vx: 'velocita_ms',
     },
     signatureColumns: ['serialnumber', 'batterycharge', 'lastnodeid', 'driving'],
+    alarmSignatureColumns: ['serialnumber', 'lastnodeid', 'errortype', 'errorlevel'],
     operatorNote: 'Standard ufficiale VDA 5050 appiattito in CSV dal Fleet Manager (Jungheinrich, SSI Schäfer, Dematic, Daifuku, ecc.).',
     sampleRows: [
       {
@@ -395,6 +400,99 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
     ],
   },
   {
+    id: 'OEM_LEGGED_HUMANOID',
+    label: 'Legged & Humanoid SDK — Quadrupedi & Bipedi (Boston Dynamics, Unitree, Agility)',
+    vendorGroupLabel: 'Robot Quadrupedi & Umanoidi Bipedi (Spot, Atlas, B2/Go2, H1/G1, Digit)',
+    companyIds: ['G2-BOS', 'G2-UTR', 'G2-AGL'],
+    templateCode: 'TPL_02_VEICOLI_MOBILI',
+    exportProtocol: 'Fleet SDK / ROS2 Telemetry Bridge CSV Export',
+    delimiter: ',',
+    decimalSeparator: '.',
+    fileFormat: 'WIDE_TABLE',
+    nativeColumns: [
+      'timestamp',
+      'serialNumber',
+      'robotType',
+      'gaitMode',
+      'batteryCharge',
+      'batteryTempC',
+      'vx',
+      'jointTorqueMax_Nm',
+      'jointTempMax_C',
+      'imuPitchDeg',
+      'payloadWeightKg',
+      'missionState',
+      'faultCode',
+    ],
+    alarmColumns: [
+      'timestamp',
+      'serialNumber',
+      'robotType',
+      'faultCode',
+      'faultLevel',
+      'faultMessage',
+      'jointTorqueMax_Nm',
+      'batteryCharge',
+      'batteryTempC',
+    ],
+    nativeAliases: {
+      batterycharge: 'soc_medio_flotta_pct',
+      batterytempc: 'temperatura_batterie_c',
+      vx: 'velocita_ms',
+      jointtorquemax_nm: 'coppia_motori_nm',
+      jointtempmax_c: 'temp_giunti_c',
+      payloadweightkg: 'peso_bilancia_kg',
+    },
+    signatureColumns: ['gaitmode', 'imupitchdeg', 'jointtorquemax_nm', 'robottype'],
+    alarmSignatureColumns: ['robottype', 'faultcode', 'faultlevel', 'faultmessage'],
+    operatorNote: 'Telemetria esportata dal Fleet SDK / ponte ROS2 per robot quadrupedi (Spot, B2/Go2) e umanoidi bipedi (Atlas, H1/G1, Digit).',
+    sampleRows: [
+      {
+        timestamp: '2026-04-10T08:15:00Z',
+        serialNumber: 'BD-SPOT-01',
+        robotType: 'QUADRUPED',
+        gaitMode: 'TROT_INSPECTION',
+        batteryCharge: 84.0,
+        batteryTempC: 31.2,
+        vx: 1.4,
+        jointTorqueMax_Nm: 42.5,
+        jointTempMax_C: 39.2,
+        imuPitchDeg: 1.1,
+        payloadWeightKg: 8.5,
+        missionState: 'RUNNING',
+        faultCode: 'NONE',
+      },
+      {
+        timestamp: '2026-04-10T08:15:05Z',
+        serialNumber: 'AGL-DIGIT-02',
+        robotType: 'HUMANOID_BIPED',
+        gaitMode: 'BIPED_WALK_LOAD',
+        batteryCharge: 81.0,
+        batteryTempC: 33.4,
+        vx: 1.2,
+        jointTorqueMax_Nm: 118.4,
+        jointTempMax_C: 42.1,
+        imuPitchDeg: 0.6,
+        payloadWeightKg: 14.0,
+        missionState: 'TOTE_TRANSFER',
+        faultCode: 'NONE',
+      },
+    ],
+    sampleAlarmRows: [
+      {
+        timestamp: '2026-04-10T08:23:10Z',
+        serialNumber: 'BD-SPOT-01',
+        robotType: 'QUADRUPED',
+        faultCode: 'LEG_TORQUE_WARN',
+        faultLevel: 'WARN',
+        faultMessage: 'High knee actuator torque on stair climb',
+        jointTorqueMax_Nm: 76.2,
+        batteryCharge: 22.0,
+        batteryTempC: 44.8,
+      },
+    ],
+  },
+  {
     id: 'OEM_SIEMENS_WINCC',
     label: 'Siemens — WinCC TagLogging / AlarmLogging CSV',
     vendorGroupLabel: 'Siemens (S7 / WinCC / Sinumerik)',
@@ -414,6 +512,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       text1: 'alarm_description',
     },
     signatureColumns: ['varname', 'timestring', 'varvalue', 'validity'],
+    alarmSignatureColumns: ['msgnr', 'state', 'class', 'text1'],
     operatorNote: 'Formato esatto dei manuali Siemens WinCC (`;`, virgola decimale). Riconosce anche export allarmi `MsgNr;State;DateTime;Class;Text1`.',
     sampleRows: [
       { VarName: 'potenza_erogata_totale_kw', TimeString: '10.04.2026 08:15:00', VarValue: '88,4', Validity: 1, Time_ms: 46122343750 },
@@ -442,6 +541,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       val: 'valore',
     },
     signatureColumns: ['dateandtime', 'millitm', 'tagindex', 'val'],
+    alarmSignatureColumns: ['dateandtime', 'tagindex', 'alarmmessage', 'status'],
     operatorNote: 'Schema ufficiale a 6 colonne del Data Log Model di FactoryTalk View SE/ME (usa virgola e punto decimale).',
     sampleRows: [
       { DateAndTime: '2026-04-10 08:15:00', Millitm: 120, TagIndex: 'potenza_erogata_totale_kw', Val: 92.4, Status: 'Good', Marker: 0 },
@@ -629,6 +729,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       umidita_rilevata: 'umidita_rilevata',
     },
     signatureColumns: ['pressione_pressa_bar', 'mandrino_rpm', 'vibrazione_mandrino_g', 'scarti_pct'],
+    alarmSignatureColumns: ['pressione_pressa_bar', 'temperatura_processo_c', 'alarm_description', 'machine_instance_id'],
     operatorNote: 'Export CSV di lotto/turno da presse SACMI, linee Bühler o impianti GEA (separatore `;`).',
     sampleRows: [
       {
@@ -762,6 +863,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
       tag_strumento: 'machine_instance_id',
     },
     signatureColumns: ['tag_strumento', 'portata_massica_kg_h', 'livello_serbatoio_pct', 'peso_cella_kg'],
+    alarmSignatureColumns: ['tag_strumento', 'pressione_processo_bar', 'temperatura_processo_c', 'alarm_description'],
     operatorNote: 'Sensori e valvole non creano CSV da soli: esporta il file dal datalogger (es. E+H Memograph) o dallo SCADA/PLC.',
     sampleRows: [
       {
@@ -891,10 +993,17 @@ export function detectOemPresetFromHeaders(headers: string[]): OemCsvPreset | un
   let bestPreset: OemCsvPreset | undefined;
   let bestScore = 0;
   for (const preset of OEM_CSV_PRESETS) {
-    let score = 0;
+    let kpiScore = 0;
     for (const sig of preset.signatureColumns) {
-      if (norm.has(sig.toLowerCase())) score++;
+      if (norm.has(sig.toLowerCase())) kpiScore++;
     }
+    let alarmScore = 0;
+    if (preset.alarmSignatureColumns) {
+      for (const sig of preset.alarmSignatureColumns) {
+        if (norm.has(sig.toLowerCase())) alarmScore++;
+      }
+    }
+    const score = Math.max(kpiScore, alarmScore);
     if (score >= 2 && score > bestScore) {
       bestScore = score;
       bestPreset = preset;

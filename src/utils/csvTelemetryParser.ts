@@ -701,14 +701,15 @@ export function parsePlantCsvContent(
   columnOverrides: Record<string, string> = {},
   fileName?: string
 ): ParsedPlantCsvResult {
-  const lines = csvText.split(/\r?\n/).filter(line => line.trim().length > 0);
+  const cleanedCsv = csvText.replace(/^\uFEFF/, '');
+  const lines = cleanedCsv.split(/\r?\n/).filter(line => line.trim().length > 0);
   if (lines.length < 2) {
     throw new Error('Il file CSV deve contenere almeno una riga di intestazione e almeno una riga di dati.');
   }
 
   const firstLine = lines[0];
   const separator = firstLine.includes(';') ? ';' : ',';
-  const rawHeaderCols = splitCsvLine(firstLine, separator);
+  const rawHeaderCols = splitCsvLine(firstLine, separator).map(c => c.replace(/^\uFEFF/, ''));
   const headerLower = rawHeaderCols.map(c => c.toLowerCase().trim());
 
   const nodeColIdx = headerLower.findIndex(
@@ -745,7 +746,8 @@ export function parsePlantCsvContent(
       c === 'alarmcode' ||
       c === 'msgnr' ||
       c === 'errortype' ||
-      c === 'eventcode'
+      c === 'eventcode' ||
+      c === 'faultcode'
   );
 
   const paramColIdx = headerLower.findIndex(
@@ -763,16 +765,18 @@ export function parsePlantCsvContent(
   );
   const valColIdx = headerLower.findIndex(
     c =>
-      c === 'valore' ||
-      c === 'val' ||
-      c === 'value' ||
-      c === 'varvalue' ||
-      c.includes('valore') ||
-      c === 'lettura' ||
-      c === 'misura'
+      c !== 'ph_valore' &&
+      !c.endsWith('_valore') &&
+      (c === 'valore' ||
+        c === 'val' ||
+        c === 'value' ||
+        c === 'varvalue' ||
+        c === 'lettura' ||
+        c === 'misura')
   );
 
-  const isWideMatrix = paramColIdx === -1 && valColIdx === -1 && rawHeaderCols.length >= 2;
+  const isVerticalKv = paramColIdx !== -1 && valColIdx !== -1 && paramColIdx !== valColIdx;
+  const isWideMatrix = !isVerticalKv && rawHeaderCols.length >= 2;
   const rows: Array<Record<string, string>> = [];
   const extractedInputs: Record<string, any> = {};
   const foundNodesMap = new Map<string, { encyclopediaId?: string; machineInstanceId?: string }>();

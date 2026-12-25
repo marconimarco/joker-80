@@ -335,7 +335,7 @@ export interface BayAsset {
   id: string;
   nome: string;
   tipo: 'INBOUND' | 'OUTBOUND';
-  stato: 'LIBERA' | 'OCCUPATA' | 'PRENOTATA';
+  stato: 'LIBERA' | 'OCCUPATA' | 'PRENOTATA' | 'MANUTENZIONE';
   camionAssegnato?: string;
 }
 
@@ -419,7 +419,13 @@ export type PlantNodeType =
   | 'ISOLA_ROBOT'
   | 'WOODPECKER'
   | 'RAPTOR'
-  | 'QUALITA_TRACCIABILITA';
+  | 'QUALITA_TRACCIABILITA'
+  | 'SMART_TRACK'
+  | 'MACCHINE_OEM'
+  | 'FLUIDI_PROCESSO'
+  | 'STRUMENTAZIONE'
+  | 'CONTROLLO_SW'
+  | 'ORCHESTRAZIONE_END_TO_END';
 
 export interface UserAccount {
   id: string;

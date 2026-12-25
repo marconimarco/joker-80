@@ -2304,8 +2304,8 @@ export const QuantumEngine = {
           ? Math.max(1, Math.round(up.totalCadenzaOra))
           : finiteOr(payload.pallet_pronti_linea, 24);
         result = this.calcolo_12_gametheory(
-          finiteOr(payload.camion_in_coda ?? payload.camion_in_piazzale, 8),
-          finiteOr(payload.baie_disponibili ?? payload.baie_outbound, 2),
+          finiteOr(payload.camion_in_coda ?? payload.camion_in_piazzale ?? payload.camion_attesa, 8),
+          finiteOr(payload.baie_disponibili ?? payload.baie_outbound ?? payload.baie_libere, 2),
           finiteOr(payload.costo_orario_attesa_eur, 65.0),
           derivedPalletPronti
         );
@@ -2314,7 +2314,7 @@ export const QuantumEngine = {
       }
       case 13: {
         const up = aggregateUpstreamLines(payload.linee_monte);
-        const baseSat = finiteOr(payload.saturazione_buffer ?? payload.codice_saturazione_buffer, 0.75);
+        const baseSat = finiteOr(payload.saturazione_buffer ?? payload.codice_saturazione_buffer ?? payload.saturazione_wms, 0.75);
         const effSat = up && payload.saturazione_buffer === undefined && payload.codice_saturazione_buffer === undefined
           ? Math.min(1.0, Number(Math.max(baseSat, up.avgBufferSat).toFixed(2)))
           : baseSat;
@@ -2389,15 +2389,17 @@ export const QuantumEngine = {
           ? rawBats
           : (rawBats && typeof rawBats === "object" ? Object.values(rawBats) as any[] : []);
         const validBats = batObj.filter(b => b && typeof b === "object" && (b.SoC !== undefined || b.soc !== undefined));
+        const scalarSocRaw = payload.livello_batteria_soc_pct ?? payload.batteria_soc_pct ?? payload.soc_pct ?? payload.battery_soc_pct;
+        const scalarTempRaw = payload.temperatura_batteria_c ?? payload.temp_batteria_c ?? payload.battery_temp_c ?? payload.temperatura_motore_c;
         const avgSoc = validBats.length > 0
           ? Number((validBats.reduce((acc, b) => acc + finiteOr(b.SoC ?? b.soc, 65), 0) / validBats.length).toFixed(1))
-          : 64.5;
+          : (scalarSocRaw !== undefined ? finiteOr(scalarSocRaw, 64.5) : 64.5);
         const minSoc = validBats.length > 0
           ? Math.min(...validBats.map(b => finiteOr(b.SoC ?? b.soc, 65)))
-          : undefined;
+          : (scalarSocRaw !== undefined ? finiteOr(scalarSocRaw, 64.5) : undefined);
         const maxTemp = validBats.length > 0
           ? Math.max(...validBats.map(b => finiteOr(b.Temp ?? b.temp ?? b.temperatura, 34)))
-          : 34.2;
+          : (scalarTempRaw !== undefined ? finiteOr(scalarTempRaw, 34.2) : 34.2);
 
         const detectedChems = new Set<BatteryChem>();
         for (const b of validBats) {

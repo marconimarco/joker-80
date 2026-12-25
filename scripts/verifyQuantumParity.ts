@@ -620,7 +620,7 @@ SmartStore 01;carico_pattini_integri;false;"Verifica pattino"`;
   assert(fallback1.modules === 'MIP ⟷ WMS', `Fallback legacy #1 atteso 'MIP ⟷ WMS', trovato '${fallback1.modules}'`);
   pass('Upgrade Multi-Costruttore G1-G4 (gate NON_APPLICABILE, entanglement #13/#17/#19, soglie dinamiche, chimiche, UI)');
 
-  // 15. Preset CSV nativi OEM (63 aziende G1-G4, disambiguazione G1-KRO vs G4-KRO, parser e manifest demone)
+  // 15. Preset CSV nativi OEM (66 aziende G1-G4, disambiguazione G1-KRO vs G4-KRO, parser e manifest demone)
   const expectedCompanyPreset: Array<[string, string]> = [
     ['G1-KRO-FLW-01', 'OEM_PROCESS_INSTRUMENTATION'],
     ['G4-KRO-FIL-01', 'OEM_PACKML_OMAC'],
@@ -628,6 +628,9 @@ SmartStore 01;carico_pattini_integri;false;"Verifica pattino"`;
     ['G1-ROC-PLC-01', 'OEM_ROCKWELL_FTVIEW'],
     ['G2-UNI-COB-01', 'OEM_UR_RTDE'],
     ['G2-FAN-PAL-01', 'OEM_FANUC_KAREL'],
+    ['G2-BOS-QDR-01', 'OEM_LEGGED_HUMANOID'],
+    ['G2-UTR-HUM-01', 'OEM_LEGGED_HUMANOID'],
+    ['G2-AGL-HUM-01', 'OEM_LEGGED_HUMANOID'],
     ['G3-JUN-AGV-01', 'OEM_VDA5050_FLEET'],
     ['G3-E80-FAS-01', 'OEM_E80_SMILE80'],
     ['G1-COG-VIS-01', 'OEM_VISION_FTP'],
@@ -641,7 +644,7 @@ SmartStore 01;carico_pattini_integri;false;"Verifica pattino"`;
     );
   }
   const allCoveredCompanyIds = new Set(OEM_CSV_PRESETS.flatMap(p => p.companyIds));
-  assert(allCoveredCompanyIds.size === 63, `I preset OEM devono coprire tutte le 63 aziende (trovate ${allCoveredCompanyIds.size})`);
+  assert(allCoveredCompanyIds.size === 66, `I preset OEM devono coprire tutte le 66 aziende (trovate ${allCoveredCompanyIds.size})`);
 
   // 15a. Siemens WinCC TagLogging verticale (virgola decimale) & AlarmLogging
   const winccPreset = getOemPresetById('OEM_SIEMENS_WINCC')!;
@@ -707,7 +710,12 @@ SmartStore 01;carico_pattini_integri;false;"Verifica pattino"`;
   const fanucEntry = manifest.machines.find(m => m.machineInstanceId === 'M-FANUC-1');
   assert(fanucEntry?.oemPresetId === 'OEM_FANUC_KAREL', `Manifest FANUC oemPresetId errato: ${fanucEntry?.oemPresetId}`);
   assert(fanucEntry?.expectedDelimiter === ',', `Manifest FANUC expectedDelimiter errato: ${fanucEntry?.expectedDelimiter}`);
-  pass('Preset CSV nativi OEM (63 aziende G1-G4, disambiguazione G1-KRO/G4-KRO, parser, manifest)');
+  const leggedPreset = getOemPresetById('OEM_LEGGED_HUMANOID')!;
+  const leggedParsed = parsePlantCsvContent(buildOemPresetCsvContent(leggedPreset, { id: 'BD-SPOT-01' }, 'PRODUZIONE_KPI'));
+  assert(leggedParsed.detectedOemPresetId === 'OEM_LEGGED_HUMANOID', `Legged/Humanoid preset errato: ${leggedParsed.detectedOemPresetId}`);
+  assert(leggedParsed.extractedInputs.soc_medio_flotta_pct !== undefined, 'Legged/Humanoid batteryCharge -> soc_medio_flotta_pct fallito');
+  assert(leggedParsed.extractedInputs.coppia_motori_nm !== undefined, 'Legged/Humanoid jointTorqueMax_Nm -> coppia_motori_nm fallito');
+  pass('Preset CSV nativi OEM (66 aziende G1-G4, bipedi/quadrupedi, disambiguazione G1-KRO/G4-KRO, parser, manifest)');
 
   // 16. Espansione Catalogo 21 -> 27 Calcoli (#22..#27)
   // 16a. Applicabilità: multiVendorTenant ha TPL_06 (no TPL_05/08/09) -> #23 ATTIVO, #22/#24/#25 NON_APPLICABILE

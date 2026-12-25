@@ -56,6 +56,7 @@ import {
   buildPythonDaemonSource,
   buildWindowsBatContent,
 } from '../utils/daemonScriptBuilder';
+import { SpoolRoutingCard } from './SpoolRoutingCard';
 
 interface Props {
   activeTenant: FactoryTenant;
@@ -117,6 +118,8 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
   const [physicalCount, setPhysicalCount] = useState<number>(0);
   const [browserSimCount, setBrowserSimCount] = useState<number>(0);
   const [predictiveAlerts, setPredictiveAlerts] = useState<any[]>([]);
+  const [isRefreshingStatus, setIsRefreshingStatus] = useState<boolean>(false);
+  const [lastStatusCheckedAt, setLastStatusCheckedAt] = useState<string | null>(null);
 
   const [weeklyReports, setWeeklyReports] = useState<WeeklyReportItem[]>([]);
   const [smtpConfigured, setSmtpConfigured] = useState<boolean>(false);
@@ -153,8 +156,9 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
       .catch(() => {});
   }, [activeTenant.id]);
 
-  const fetchGatewayStatus = useCallback(() => {
-    fetch(`/api/telemetry/latest?stabilimentoId=${encodeURIComponent(activeTenant.id)}`)
+  const fetchGatewayStatus = useCallback((isManual = false) => {
+    if (isManual) setIsRefreshingStatus(true);
+    fetch(`/api/telemetry/latest?stabilimentoId=${encodeURIComponent(activeTenant.id)}`, { cache: 'no-store' })
       .then(async res => {
         const ct = res.headers.get('content-type') || '';
         if (res.ok && ct.includes('application/json')) return await res.json();
@@ -175,10 +179,14 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
             }
             lastHistoryCountRef.current = data.historyCountForPlant;
           }
+          setLastStatusCheckedAt(new Date().toLocaleTimeString('it-IT'));
           onRefreshTelemetry();
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (isManual) setIsRefreshingStatus(false);
+      });
   }, [onRefreshTelemetry, activeTenant.id]);
 
   useEffect(() => {
@@ -1094,25 +1102,31 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                 </div>
 
                 {/* Toggle compatto per mostrare/nascondere le soglie numeriche */}
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <span className="text-[11px] font-mono text-slate-400">
-                    Sensori attivi: {[
-                      policy.alertRules.vibrations.enabled,
-                      policy.alertRules.temperatures.enabled,
-                      policy.alertRules.powerCurrent.enabled,
-                      policy.alertRules.plcErrors.enabled,
-                    ].filter(Boolean).length}/4 • Anti-rumore: {antiNoiseInput}x
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowThresholdDetails(prev => !prev)}
-                    className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-cyan-300 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Sliders className="w-3 h-3" />
-                    <span>{showThresholdDetails ? 'Nascondi soglie' : 'Personalizza soglie'}</span>
-                    {showThresholdDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
+                {(() => {
+                  const activeBaseCount = [
+                    policy.alertRules.vibrations.enabled,
+                    policy.alertRules.temperatures.enabled,
+                    policy.alertRules.powerCurrent.enabled,
+                    policy.alertRules.plcErrors.enabled,
+                  ].filter(Boolean).length;
+                  const activeCustomCount = policy.alertRules.customParams.filter(p => p.enabled).length;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Sensori principali: <strong className="text-slate-200">{activeBaseCount}/4</strong> • Custom PLC: <strong className="text-cyan-300">{activeCustomCount}</strong> • Totale attive: <strong className="text-white">{activeBaseCount + activeCustomCount}</strong> • Anti-rumore: {antiNoiseInput}x
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowThresholdDetails(prev => !prev)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-[11px] font-mono text-cyan-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Sliders className="w-3 h-3" />
+                        <span>{showThresholdDetails ? 'Nascondi soglie' : 'Personalizza soglie'}</span>
+                        {showThresholdDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* 4 Standard Sensor Category Rules (compatti di default) */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1421,20 +1435,59 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setShowAdvancedCustomParams(prev => !prev)}
-                    className="w-full px-3 py-2.5 flex items-center justify-between text-xs font-mono text-slate-300 hover:bg-slate-900/70 transition-colors cursor-pointer"
+                    className="w-full px-3 py-2.5 flex items-center justify-between gap-2 text-xs font-mono text-slate-300 hover:bg-slate-900/70 transition-colors cursor-pointer"
                   >
-                    <span className="flex items-center gap-2 font-bold text-cyan-300">
-                      <Plus className="w-3.5 h-3.5" />
+                    <span className="flex items-center gap-2 font-bold text-cyan-300 text-left">
+                      <Plus className="w-3.5 h-3.5 shrink-0" />
                       <span>Opzioni Avanzate (Parametri Custom / Tag PLC)</span>
                     </span>
-                    <span className="flex items-center gap-2 text-[11px] text-slate-400">
-                      <span>{policy.alertRules.customParams.filter(p => p.enabled).length} attivi</span>
+                    <span className="flex items-center gap-2 text-[11px] text-slate-400 shrink-0">
+                      <span>{policy.alertRules.customParams.filter(p => p.enabled).length} custom attivi (extra)</span>
                       {showAdvancedCustomParams ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
                     </span>
                   </button>
 
                   {showAdvancedCustomParams && (
                     <div className="p-3 pt-2 border-t border-slate-800 space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 text-[11px] font-sans text-slate-300">
+                        <span>
+                          <strong>Tutti i dati dei macchinari vengono comunque sempre letti e inviati nel riepilogo (≥20 min)</strong> e nei calcoli. Queste spunte servono solo ad attivare l'<strong>allerta istantanea ogni 5 secondi</strong> per singoli parametri extra (indipendenti dai 4 sensori principali sopra).
+                        </span>
+                        {!isOperator && (
+                          <div className="flex items-center gap-1.5 font-mono shrink-0">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPolicy(prev => ({
+                                  ...prev,
+                                  alertRules: {
+                                    ...prev.alertRules,
+                                    customParams: prev.alertRules.customParams.map(p => ({ ...p, enabled: true })),
+                                  },
+                                }))
+                              }
+                              className="px-2 py-0.5 rounded bg-cyan-950/60 hover:bg-cyan-900/70 border border-cyan-500/40 text-cyan-200 cursor-pointer"
+                            >
+                              Attiva tutti
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPolicy(prev => ({
+                                  ...prev,
+                                  alertRules: {
+                                    ...prev.alertRules,
+                                    customParams: prev.alertRules.customParams.map(p => ({ ...p, enabled: false })),
+                                  },
+                                }))
+                              }
+                              className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-300 cursor-pointer"
+                            >
+                              Disattiva tutti
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                         {policy.alertRules.customParams.map(item => {
                           const isPlantMachine = !item.machineKey || activeTopologyKeys.has(item.machineKey);
@@ -1922,13 +1975,38 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
             </div>
 
             <div className="p-4 rounded-xl bg-purple-950/35 border border-purple-500/40 space-y-3 text-xs sm:text-sm font-sans text-slate-200 leading-relaxed">
-              <p>
-                Salva entrambi i file scaricati (<strong>1. File Demone</strong> e <strong>2. File Certificato NIS2</strong>) nella{' '}
-                <strong className="text-purple-200 font-mono bg-purple-950/80 px-1.5 py-0.5 rounded border border-purple-500/40">
-                  STESSA IDENTICA CARTELLA
-                </strong>{' '}
-                sul computer collegato ai macchinari dello stabilimento.
-              </p>
+              <div className="space-y-2.5">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-purple-500/30 border border-purple-400/60 text-purple-100 font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <p>
+                    <strong>Crea manualmente una nuova cartella vuota</strong> sul computer collegato ai macchinari (non viene creata in automatico dal browser): ad esempio{' '}
+                    <code className="text-cyan-300 font-mono bg-black/40 px-1.5 py-0.5 rounded">C:\JOKER80\</code> su Windows,{' '}
+                    <code className="text-amber-300 font-mono bg-black/40 px-1.5 py-0.5 rounded">/opt/smile80-daemon/</code> su Linux o{' '}
+                    <code className="text-purple-200 font-mono bg-black/40 px-1.5 py-0.5 rounded">~/smile80-daemon/</code> su macOS.
+                  </p>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-purple-500/30 border border-purple-400/60 text-purple-100 font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <p>
+                    <strong>Sposta entrambi i file scaricati</strong> (<strong>1. File Demone</strong> e <strong>2. File Certificato NIS2</strong>) dentro quella{' '}
+                    <strong className="text-purple-200 font-mono bg-purple-950/80 px-1.5 py-0.5 rounded border border-purple-500/40">
+                      STESSA IDENTICA CARTELLA
+                    </strong>.
+                  </p>
+                </div>
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-purple-500/30 border border-purple-400/60 text-purple-100 font-mono text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <p>
+                    <strong>Avvia il file demone</strong> seguendo il comando indicato sotto per il tuo sistema operativo.
+                  </p>
+                </div>
+              </div>
               <div className="flex items-center gap-2 text-xs font-mono text-purple-200 bg-purple-900/25 p-2.5 rounded-lg border border-purple-500/30">
                 <ShieldCheck className="w-4 h-4 text-purple-400 shrink-0" />
                 <span>
@@ -1989,8 +2067,11 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
               <div className="p-4 rounded-xl bg-slate-900 border border-slate-800 space-y-2 font-mono text-xs">
                 <div className="text-cyan-400 font-bold flex items-center gap-1.5 text-xs sm:text-sm">
                   <Folder className="w-4 h-4" />
-                  <span>Cartelle Spool Riconosciute:</span>
+                  <span>Sottocartella Spool (file CSV dei macchinari):</span>
                 </div>
+                <p className="font-sans text-[11px] text-slate-400 leading-snug">
+                  I due file scaricati vanno nella cartella principale creata sopra; <code className="text-slate-200 font-mono">spool/</code> è la <strong>sottocartella</strong> dove le macchine salvano gli export CSV da leggere (puoi anche crearla manualmente).
+                </p>
                 <div className="space-y-1 text-xs text-slate-300 bg-slate-950 p-2.5 rounded-lg border border-slate-800">
                   <div>• Windows: <code className="text-cyan-300">C:\JOKER80\spool\</code></div>
                   <div>• Linux: <code className="text-amber-300">/opt/smile80-daemon/spool/</code></div>
@@ -2048,14 +2129,22 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={fetchGatewayStatus}
-                  className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-mono text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer self-start shrink-0"
-                >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Aggiorna</span>
-                </button>
+                <div className="flex flex-col items-start sm:items-end gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRefreshingStatus}
+                    onClick={() => fetchGatewayStatus(true)}
+                    className="px-3.5 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 border border-slate-700 font-mono text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingStatus ? 'animate-spin' : ''}`} />
+                    <span>{isRefreshingStatus ? 'Verifica...' : 'Aggiorna'}</span>
+                  </button>
+                  {lastStatusCheckedAt && (
+                    <span className="text-[10px] font-mono text-slate-400">
+                      Ultimo controllo: {lastStatusCheckedAt}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Hardware Cards */}
@@ -2401,6 +2490,9 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* File Spool & Associazioni Macchina (quarantena + regole persistenti) */}
+      <SpoolRoutingCard activeTenant={activeTenant} isOperator={isOperator} />
     </div>
   );
 };

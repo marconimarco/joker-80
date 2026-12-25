@@ -90,17 +90,34 @@ export class PlantTelemetryScanner {
         const ct = latestRes.headers.get('content-type') || '';
         if (latestRes.ok && ct.includes('application/json')) {
           const latestData = await latestRes.json();
+          if (latestData?.plantLatestMachineOverrides && typeof latestData.plantLatestMachineOverrides === 'object') {
+            try {
+              if (typeof localStorage !== 'undefined' && Object.keys(latestData.plantLatestMachineOverrides).length > 0) {
+                localStorage.setItem(
+                  `joker_machine_telemetry_${tenant.id}`,
+                  JSON.stringify(latestData.plantLatestMachineOverrides)
+                );
+              }
+            } catch {}
+          }
           if (latestData?.plantLatestDaemonInputs && typeof latestData.plantLatestDaemonInputs === 'object') {
             daemonInputs = latestData.plantLatestDaemonInputs;
             daemonReceivedAtEpoch = Number(latestData.plantLatestPacketEpoch || 0);
-            if (Object.keys(daemonInputs).length > 0) {
+            const machineOv =
+              latestData?.plantLatestMachineOverrides &&
+              typeof latestData.plantLatestMachineOverrides === 'object' &&
+              Object.keys(latestData.plantLatestMachineOverrides).length > 0
+                ? latestData.plantLatestMachineOverrides
+                : undefined;
+            if (Object.keys(daemonInputs).length > 0 || machineOv) {
               import('./cloudSqlSyncService')
                 .then(mod =>
                   mod.syncPlantOverrideToSql(
                     tenant.id,
                     latestData.plantDataSourceLabel || 'Demone Locale PC',
                     [],
-                    daemonInputs
+                    daemonInputs,
+                    machineOv
                   )
                 )
                 .catch(() => {});

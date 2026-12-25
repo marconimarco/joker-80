@@ -957,7 +957,7 @@ export function getUserPermittedCalculations(
 ): number[] {
   const plantSupported = getSupportedCalculationsForPlant(tenant);
 
-  if (!user || user.ruolo === 'Amministratore') {
+  if (!user || user.ruolo === 'Amministratore' || user.ruolo === 'Responsabile di Stabilimento') {
     return plantSupported;
   }
 

@@ -125,6 +125,9 @@ export const ENCYCLOPEDIA_COMPANIES: EncyclopediaCompany[] = [
   { id: 'G2-TEC', groupId: 'G2', companyCode: 'TEC', name: 'Techman Robot', country: 'Taiwan', specialty: 'Cobot con Visione Artificiale Integrata (TM5S, TM12S, TM20, TM AI)' },
   { id: 'G2-SIA', groupId: 'G2', companyCode: 'SIA', name: 'Siasun', country: 'Cina', specialty: 'Antropomorfi Pesanti, Robot Semiconduttori Vacuum & Flotta AGV/AMR' },
   { id: 'G2-EST', groupId: 'G2', companyCode: 'EST', name: 'Estun Automation', country: 'Cina', specialty: 'Antropomorfi Industriali, Pallettizzatori Pesanti, Servo & Controllo Motion' },
+  { id: 'G2-BOS', groupId: 'G2', companyCode: 'BOS', name: 'Boston Dynamics', country: 'USA', specialty: 'Robot Quadrupedi (Spot) per Ispezione & Umanoidi Bipedi (Atlas) per Movimentazione' },
+  { id: 'G2-UTR', groupId: 'G2', companyCode: 'UTR', name: 'Unitree Robotics', country: 'Cina', specialty: 'Robot Quadrupedi (B2 / Go2) & Robot Umanoidi Bipedi (H1 / G1)' },
+  { id: 'G2-AGL', groupId: 'G2', companyCode: 'AGL', name: 'Agility Robotics', country: 'USA', specialty: 'Robot Umanoidi Bipedi Industriali (Digit) per Logistica & Tote Handling' },
 
   // === GRUPPO G3 ===
   { id: 'G3-E80', groupId: 'G3', companyCode: 'E80', name: 'Elettric80 / Bema (E80 Group)', country: 'Italia', specialty: 'LGV Dragon/Eagle/Elephant/Giraffe/Falcon, Silkworm, Pallet Control, Smart Store, SM.I.LE80' },
@@ -427,6 +430,17 @@ const COMPETITOR_MODELS: EncyclopediaMachineModel[] = [
   ]),
   ...buildModelsForCompany('G2-EST', [
     { catCode: 'ROB', catName: '[ROB] Robotica Pesante & Servoazionamenti', prog: '01', modelName: 'Estun ER Series Antropomorfi & Pallettizzatori Pesanti + Servo Motion', domain: 'Robotica Pallettizzazione & Controllo Motion', nodeType: 'Macchina Fissa', templateCsv: 'TPL_01_ROBOTICA', associatedNodeKey: 'ISOLA_ROBOT', defaultReparto: 'Pallettizzazione Scatole, Sacchi & Logistica', plcPrefix: 'ESTUN', desc: 'Bracci robotici industriali fino a 700 kg con azionamenti servo proprietari ad alta risposta dinamica.', telemetry: { palletOra: 44, tempMotoriC: 44.1 } },
+  ]),
+  ...buildModelsForCompany('G2-BOS', [
+    { catCode: 'QDR', catName: '[QDR] Robot Quadrupede Autonomo per Ispezione', prog: '01', modelName: 'Boston Dynamics Spot (Enterprise / Spot Cam+IR / Arm)', domain: 'Ispezione Predittiva, Termografia & Acustica Mobile', nodeType: 'Veicolo Mobile', templateCsv: 'TPL_02_VEICOLI_MOBILI', associatedNodeKey: 'FLOTTA_LGV', defaultReparto: 'Ronde Ispezione Impianto, Quadri & Linee', plcPrefix: 'BD_SPOT', desc: 'Robot quadrupede agile con navigazione autonoma SLAM, carico sensori termici/acustici per ronde predittive su scale e passerelle.', telemetry: { batteriaSoCPct: 84, velocitaMs: 1.4, temperaturaAttuatoriC: 39.2 } },
+    { catCode: 'HUM', catName: '[HUM] Robot Umanoide Bipede Elettrico', prog: '01', modelName: 'Boston Dynamics Atlas (Electric)', domain: 'Manipolazione Bipede Flessibile & Movimentazione', nodeType: 'Veicolo Mobile', templateCsv: 'TPL_01_ROBOTICA', associatedNodeKey: 'ISOLA_ROBOT', defaultReparto: 'Asservimento Linee & Cella Flessibile Multi-Stazione', plcPrefix: 'BD_ATLAS', desc: 'Piattaforma umanoide bipede elettrica ad alta coppia e gradi di libertà estesi per manipolazione carichi pesanti e task non strutturati.', telemetry: { batteriaSoCPct: 79, coppiaGiuntiMaxNm: 145.0, tempGiuntiC: 43.5 } },
+  ]),
+  ...buildModelsForCompany('G2-UTR', [
+    { catCode: 'QDR', catName: '[QDR] Robot Quadrupede Industriale & Patrol', prog: '01', modelName: 'Unitree B2 / B2-W / Go2', domain: 'Ispezione Industriale, Pattugliamento & Terreni Difficili', nodeType: 'Veicolo Mobile', templateCsv: 'TPL_02_VEICOLI_MOBILI', associatedNodeKey: 'FLOTTA_LGV', defaultReparto: 'Ispezione Aree Esterne, Magazzini & Utilities', plcPrefix: 'UNITREE_QDR', desc: 'Quadrupedi industriali impermeabili IP67 ad elevata autonomia e portata per ronde termografiche, LiDAR 3D e monitoraggio perdite.', telemetry: { batteriaSoCPct: 88, velocitaMs: 1.8, tempMotoriC: 37.8 } },
+    { catCode: 'HUM', catName: '[HUM] Robot Umanoide Bipede General-Purpose', prog: '01', modelName: 'Unitree H1 / H1-2 / G1', domain: 'Manipolazione Bipede, Picking & Cooperazione', nodeType: 'Veicolo Mobile', templateCsv: 'TPL_01_ROBOTICA', associatedNodeKey: 'ISOLA_ROBOT', defaultReparto: 'Celle Flessibili & Asservimento Picking', plcPrefix: 'UNITREE_HUM', desc: 'Robot umanoidi bipedi con attuatori elettrici ad alta densità di coppia, percezione LiDAR/Depth e controllo whole-body.', telemetry: { batteriaSoCPct: 82, coppiaGiuntiMaxNm: 112.0, tempGiuntiC: 41.0 } },
+  ]),
+  ...buildModelsForCompany('G2-AGL', [
+    { catCode: 'HUM', catName: '[HUM] Robot Umanoide Bipede per Logistica', prog: '01', modelName: 'Agility Robotics Digit (Arc Fleet)', domain: 'Logistica Tote Handling & Scarico Baie', nodeType: 'Veicolo Mobile', templateCsv: 'TPL_02_VEICOLI_MOBILI', associatedNodeKey: 'FLOTTA_LGV', defaultReparto: 'Baie Inbound/Outbound & Movimentazione Cassette', plcPrefix: 'AGL_DIGIT', desc: 'Robot umanoide bipede progettato specificamente per la logistica di stabilimento, presa cassette/tote e asservimento convogliatori.', telemetry: { batteriaSoCPct: 81, missioniOra: 92, velocitaMs: 1.2 } },
   ]),
 
   // --------------------------------------------------------------------------

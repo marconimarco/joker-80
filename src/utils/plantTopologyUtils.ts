@@ -155,6 +155,107 @@ export function buildDefaultMachineForNode(
         }
       };
 
+    case 'SMART_TRACK':
+      return {
+        id: `M-${p}-TRACK-${idxStr}`,
+        nome: `Smart Track / Motore Lineare ${idxStr}`,
+        tipo: 'SMART_TRACK',
+        reparto: 'Movimentazione Lineare & Levitazione (TPL_05)',
+        plcTag: `DB410.SMART_TRACK_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          mover_attivi: 16,
+          velocita_mover_ms: 2.8,
+          temp_statore_c: 48.2,
+          errore_inseguimento_um: 14.5,
+          gap_levitazione_mm: 2.0
+        }
+      };
+
+    case 'MACCHINE_OEM':
+      return {
+        id: `M-${p}-OEM-${idxStr}`,
+        nome: `Macchina OEM di Processo ${idxStr}`,
+        tipo: 'MACCHINE_OEM',
+        reparto: 'Reparto Processo Multi-Costruttore (TPL_06)',
+        plcTag: `DB420.OEM_PROCESS_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          mandrino_rpm: 1800,
+          pressione_pressa_bar: 185.0,
+          temperatura_processo_c: 64.5,
+          scostamento_contorno_um: 12.0,
+          scarti_pct: 1.4
+        }
+      };
+
+    case 'FLUIDI_PROCESSO':
+      return {
+        id: `M-${p}-FLUID-${idxStr}`,
+        nome: `Gruppo Fluidi, Pompe & Pneumatica ${idxStr}`,
+        tipo: 'FLUIDI_PROCESSO',
+        reparto: 'Centrali Tecnologiche & Fluidi (TPL_08)',
+        plcTag: `DB430.FLUID_PUMP_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          pressione_linea_bar: 6.2,
+          portata_fluido_l_h: 4200,
+          apertura_valvola_pct: 68.0,
+          perdita_aria_nl_min: 18.0,
+          vibrazione_pompa_g: 0.28
+        }
+      };
+
+    case 'STRUMENTAZIONE':
+      return {
+        id: `M-${p}-INSTR-${idxStr}`,
+        nome: `Strumentazione di Campo & Analizzatore ${idxStr}`,
+        tipo: 'STRUMENTAZIONE',
+        reparto: 'Misura Processo & Analisi Chimico-Fisica (TPL_09)',
+        plcTag: `DB440.FIELD_INSTR_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          portata_massica_kg_h: 8950,
+          livello_serbatoio_pct: 74.2,
+          pressione_processo_bar: 3.15,
+          ph_valore: 6.85,
+          conducibilita_ms_cm: 1.42
+        }
+      };
+
+    case 'CONTROLLO_SW':
+      return {
+        id: `M-${p}-PLC-${idxStr}`,
+        nome: `Controllore PLC/DCS & Fieldbus ${idxStr}`,
+        tipo: 'CONTROLLO_SW',
+        reparto: 'Automazione OT & Quadri Elettrici (TPL_10)',
+        plcTag: `DB450.PLC_DIAG_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          scan_time_ms: 1.8,
+          cpu_load_pct: 42.0,
+          nodi_bus_attivi: 64,
+          errori_bus: 0,
+          temp_quadro_o_igbt_c: 41.2
+        }
+      };
+
+    case 'ORCHESTRAZIONE_END_TO_END':
+      return {
+        id: `M-${p}-OEE-${idxStr}`,
+        nome: `Coordinatore Orchestrazione End-to-End ${idxStr}`,
+        tipo: 'ORCHESTRAZIONE_END_TO_END',
+        reparto: 'Supervisione Globale Impianto (OEE)',
+        plcTag: `DB460.E2E_ORCH_${idxStr}`,
+        stato: 'IN_MARCIA',
+        telemetria: {
+          oee_impianto_pct: 84.5,
+          cadenza_pezzi_ora: 1420,
+          scarti_pct: 1.8,
+          potenza_erogata_totale_kw: 185.0
+        }
+      };
+
     case 'QUALITA_TRACCIABILITA':
     default:
       return {
@@ -409,5 +510,91 @@ export function removeMachineFromPlant(plant: FactoryTenant, machineId: string):
   return {
     ...plant,
     plantTopology: updatedTopology
+  };
+}
+
+/**
+ * Attiva o disattiva (STANDBY) un singolo macchinario / nodo nello stabilimento senza eliminarlo.
+ */
+export function setMachineStateInPlant(
+  plant: FactoryTenant,
+  machineId: string,
+  nextStato: MachineAsset['stato']
+): FactoryTenant {
+  if (!plant.plantTopology) return plant;
+  const updatedMachines = (plant.plantTopology.macchinari || []).map(m =>
+    m.id === machineId ? { ...m, stato: nextStato } : m
+  );
+  return {
+    ...plant,
+    plantTopology: {
+      ...plant.plantTopology,
+      macchinari: updatedMachines,
+      lastSyncTimestamp: new Date().toISOString()
+    }
+  };
+}
+
+export function setAgvStateInPlant(
+  plant: FactoryTenant,
+  agvId: string,
+  nextStato: AgvVehicle['stato']
+): FactoryTenant {
+  if (!plant.plantTopology) return plant;
+  const updatedFleet = (plant.plantTopology.flottaAgv || []).map(a =>
+    a.id === agvId ? { ...a, stato: nextStato } : a
+  );
+  return {
+    ...plant,
+    plantTopology: {
+      ...plant.plantTopology,
+      flottaAgv: updatedFleet,
+      lastSyncTimestamp: new Date().toISOString()
+    }
+  };
+}
+
+export function removeAgvFromPlant(plant: FactoryTenant, agvId: string): FactoryTenant {
+  if (!plant.plantTopology) return plant;
+  const updatedFleet = (plant.plantTopology.flottaAgv || []).filter(a => a.id !== agvId);
+  return {
+    ...plant,
+    plantTopology: {
+      ...plant.plantTopology,
+      flottaAgv: updatedFleet,
+      lastSyncTimestamp: new Date().toISOString()
+    }
+  };
+}
+
+export function setBayStateInPlant(
+  plant: FactoryTenant,
+  bayId: string,
+  nextStato: BayAsset['stato']
+): FactoryTenant {
+  if (!plant.plantTopology) return plant;
+  const updatedBays = (plant.plantTopology.baie || []).map(b =>
+    b.id === bayId ? { ...b, stato: nextStato } : b
+  );
+  return {
+    ...plant,
+    plantTopology: {
+      ...plant.plantTopology,
+      baie: updatedBays,
+      lastSyncTimestamp: new Date().toISOString()
+    }
+  };
+}
+
+export function removeBayFromPlant(plant: FactoryTenant, bayId: string): FactoryTenant {
+  if (!plant.plantTopology) return plant;
+  const updatedBays = (plant.plantTopology.baie || []).filter(b => b.id !== bayId);
+  return {
+    ...plant,
+    plantTopology: {
+      ...plant.plantTopology,
+      baie: updatedBays,
+      lastSyncTimestamp: new Date().toISOString()
+    }
   };
 }

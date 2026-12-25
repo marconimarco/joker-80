@@ -28,11 +28,17 @@ export class FirebaseErrorBoundary extends React.Component<
 
   render() {
     if (this.state.hasError) {
-      let friendlyMsg = 'Si è verificato un problema temporaneo con il collegamento al database.';
+      const rawMsg = String(this.state.message || '');
+      const isDbError = /firestore|firebase|sql|postgres|neon|database|network|fetch|permission/i.test(rawMsg);
+      let title = isDbError ? 'Avviso Connessione Dati' : 'Errore Interfaccia Temporaneo';
+      let friendlyMsg = isDbError
+        ? 'Si è verificato un problema temporaneo con il collegamento al database.'
+        : 'Si è verificato un errore imprevisto nell’interfaccia. Ricarica la pagina per ripristinare la vista.';
       try {
-        const parsed = JSON.parse(this.state.message);
+        const parsed = JSON.parse(rawMsg);
         if (parsed?.error) {
           friendlyMsg = String(parsed.error);
+          title = 'Avviso Connessione Dati';
         }
       } catch {
         // Not a JSON FirestoreErrorInfo string
@@ -43,7 +49,7 @@ export class FirebaseErrorBoundary extends React.Component<
           <div className="max-w-md w-full bg-slate-900 border border-rose-500/40 rounded-2xl p-6 space-y-4 shadow-2xl">
             <div className="flex items-center gap-3 text-rose-400">
               <AlertTriangle className="w-6 h-6 shrink-0" />
-              <h2 className="text-base font-bold text-white">Avviso Connessione Dati</h2>
+              <h2 className="text-base font-bold text-white">{title}</h2>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">{friendlyMsg}</p>
             <button

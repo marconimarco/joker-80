@@ -72,7 +72,12 @@ import {
   addNodeToPlant,
   removeNodeFromPlant,
   addMachineToPlant,
-  removeMachineFromPlant
+  removeMachineFromPlant,
+  setMachineStateInPlant,
+  setAgvStateInPlant,
+  removeAgvFromPlant,
+  setBayStateInPlant,
+  removeBayFromPlant
 } from '../utils/plantTopologyUtils';
 import { mapMachineTipoToNodeKey } from '../data/e80MachineryCatalog';
 import { GuidedMachinerySelectorModal } from './GuidedMachinerySelectorModal';
@@ -717,6 +722,8 @@ export const AdminControlPanel: React.FC<Props> = ({
 
   // Quick feedback toast in topology
   const [topologyToast, setTopologyToast] = useState<string | null>(null);
+  const [unifiedNodeFilter, setUnifiedNodeFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [unifiedNodeSearch, setUnifiedNodeSearch] = useState('');
   const showTopologyToast = (msg: string) => {
     setTopologyToast(msg);
     setTimeout(() => setTopologyToast(null), 3500);
@@ -767,6 +774,57 @@ export const AdminControlPanel: React.FC<Props> = ({
     onUpdateTenants(all);
     onSelectTenant(updatedTenant);
     showTopologyToast(`Macchinario "${mac?.nome || machineId}" rimosso dal Digital Twin`);
+  };
+
+  const handleToggleMachineStateInActivePlant = (machineId: string) => {
+    const mac = activeTenant.plantTopology?.macchinari.find(m => m.id === machineId);
+    if (!mac) return;
+    const nextStato: MachineAsset['stato'] = mac.stato === 'STANDBY' ? 'IN_MARCIA' : 'STANDBY';
+    const updatedTenant = setMachineStateInPlant(activeTenant, machineId, nextStato);
+    AuthStorage.updateTenant(updatedTenant);
+    onUpdateTenants(AuthStorage.getTenants());
+    onSelectTenant(updatedTenant);
+    showTopologyToast(`"${mac.nome}" impostato su ${nextStato === 'IN_MARCIA' ? 'ATTIVO' : 'DISATTIVATO'}`);
+  };
+
+  const handleToggleAgvStateInActivePlant = (agvId: string) => {
+    const agv = activeTenant.plantTopology?.flottaAgv.find(a => a.id === agvId);
+    if (!agv) return;
+    const isOff = agv.stato === 'IDLE';
+    const nextStato = isOff ? 'MISSIONE' : 'IDLE';
+    const updatedTenant = setAgvStateInPlant(activeTenant, agvId, nextStato);
+    AuthStorage.updateTenant(updatedTenant);
+    onUpdateTenants(AuthStorage.getTenants());
+    onSelectTenant(updatedTenant);
+    showTopologyToast(`Veicolo "${agv.id}" impostato su ${isOff ? 'ATTIVO' : 'DISATTIVATO'}`);
+  };
+
+  const handleRemoveAgvFromActivePlant = (agvId: string) => {
+    const updatedTenant = removeAgvFromPlant(activeTenant, agvId);
+    AuthStorage.updateTenant(updatedTenant);
+    onUpdateTenants(AuthStorage.getTenants());
+    onSelectTenant(updatedTenant);
+    showTopologyToast(`Veicolo "${agvId}" rimosso dallo stabilimento`);
+  };
+
+  const handleToggleBayStateInActivePlant = (bayId: string) => {
+    const bay = activeTenant.plantTopology?.baie.find(b => b.id === bayId);
+    if (!bay) return;
+    const isOff = bay.stato === 'MANUTENZIONE';
+    const nextStato = isOff ? 'LIBERA' : 'MANUTENZIONE';
+    const updatedTenant = setBayStateInPlant(activeTenant, bayId, nextStato);
+    AuthStorage.updateTenant(updatedTenant);
+    onUpdateTenants(AuthStorage.getTenants());
+    onSelectTenant(updatedTenant);
+    showTopologyToast(`"${bay.nome}" impostato su ${isOff ? 'ATTIVO' : 'DISATTIVATO'}`);
+  };
+
+  const handleRemoveBayFromActivePlant = (bayId: string) => {
+    const updatedTenant = removeBayFromPlant(activeTenant, bayId);
+    AuthStorage.updateTenant(updatedTenant);
+    onUpdateTenants(AuthStorage.getTenants());
+    onSelectTenant(updatedTenant);
+    showTopologyToast(`Baia "${bayId}" rimossa dallo stabilimento`);
   };
 
   // Add single machine from Guided 4-Step Encyclopedia Selector (supports multi-plant within same company)
@@ -2933,296 +2991,451 @@ export const AdminControlPanel: React.FC<Props> = ({
             </div>
           )}
 
-          {/* Section: Interruttori Rapidi Nodi Elettric80 dello Stabilimento */}
+          {/* UNICO MODULO UNIFICATO: Macchinari & Nodi dello Stabilimento */}
           {(() => {
-            const activeKeys = getPlantActiveNodeKeys(activeTenant);
+            const macchinari = activeTenant.plantTopology?.macchinari || [];
+            const flottaAgv = activeTenant.plantTopology?.flottaAgv || [];
+            const baie = activeTenant.plantTopology?.baie || [];
+
+            const presentFamilyKeys = new Set<string>();
+            macchinari.forEach(m => presentFamilyKeys.add(mapMachineTipoToNodeKey(m.tipo, m.nome)));
+            if (flottaAgv.length > 0) presentFamilyKeys.add('FLOTTA_LGV');
+            if (baie.length > 0) presentFamilyKeys.add('BAIE_INBOUND_OUTBOUND');
+
+            const absentFamilies = PLANT_MACHINERY_NODES.filter(n => !presentFamilyKeys.has(n.key));
+
+            type UnifiedEntry =
+              | { kind: 'machine'; key: string; isActive: boolean; searchText: string; machine: MachineAsset }
+              | { kind: 'agv'; key: string; isActive: boolean; searchText: string; agv: NonNullable<FactoryTenant['plantTopology']>['flottaAgv'][number] }
+              | { kind: 'bay'; key: string; isActive: boolean; searchText: string; bay: NonNullable<FactoryTenant['plantTopology']>['baie'][number] }
+              | { kind: 'absent'; key: string; isActive: false; searchText: string; node: (typeof PLANT_MACHINERY_NODES)[number] };
+
+            const allEntries: UnifiedEntry[] = [
+              ...macchinari.map<UnifiedEntry>(machine => ({
+                kind: 'machine',
+                key: `m-${machine.id}`,
+                isActive: machine.stato !== 'STANDBY',
+                searchText: `${machine.nome} ${machine.id} ${machine.reparto} ${machine.plcTag} ${machine.manufacturer || ''} ${machine.encyclopediaId || ''}`.toLowerCase(),
+                machine,
+              })),
+              ...flottaAgv.map<UnifiedEntry>(agv => ({
+                kind: 'agv',
+                key: `a-${agv.id}`,
+                isActive: agv.stato !== 'IDLE',
+                searchText: `${agv.id} ${agv.modello} ${agv.posizione} lgv agv amr navetta`.toLowerCase(),
+                agv,
+              })),
+              ...baie.map<UnifiedEntry>(bay => ({
+                kind: 'bay',
+                key: `b-${bay.id}`,
+                isActive: bay.stato !== 'MANUTENZIONE',
+                searchText: `${bay.id} ${bay.nome} ${bay.tipo} ${bay.camionAssegnato || ''} baia piazzale`.toLowerCase(),
+                bay,
+              })),
+              ...absentFamilies.map<UnifiedEntry>(node => ({
+                kind: 'absent',
+                key: `n-${node.key}`,
+                isActive: false,
+                searchText: `${node.label} ${node.desc} ${node.key} ${node.hardwareTags.join(' ')}`.toLowerCase(),
+                node,
+              })),
+            ];
+
+            const activeCount = allEntries.filter(e => e.isActive).length;
+            const disabledCount = allEntries.filter(e => e.kind !== 'absent' && !e.isActive).length;
+            const absentCount = absentFamilies.length;
+            const q = unifiedNodeSearch.trim().toLowerCase();
+
+            const filteredEntries = allEntries.filter(entry => {
+              if (unifiedNodeFilter === 'active' && !entry.isActive) return false;
+              if (unifiedNodeFilter === 'inactive' && entry.isActive) return false;
+              if (q && !entry.searchText.includes(q)) return false;
+              return true;
+            });
+
             return (
-              <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-                  <div>
-                    <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
-                      <Cpu className="w-4 h-4 text-emerald-400" />
-                      Tipologie di Nodi & Macchinari nello Stabilimento ({activeKeys.length}/{PLANT_MACHINERY_NODES.length} attive)
+              <div className="p-5 sm:p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-5">
+                {/* Header + Big Add Button */}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+                  <div className="space-y-1">
+                    <h4 className="text-sm sm:text-base font-bold font-mono text-white flex items-center gap-2">
+                      <Boxes className="w-5 h-5 text-cyan-400" />
+                      <span>Macchinari &amp; Nodi dello Stabilimento — {activeTenant.nome}</span>
                     </h4>
-                    <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                      Attiva o rimuovi un'intera famiglia di macchinari per lo stabilimento selezionato. Quelle in verde sono installate (puoi rimuoverle); quelle grigie sono assenti (puoi aggiungerle).
+                    <p className="text-xs font-sans text-slate-400">
+                      Unico elenco completo di tutto ciò che produce dati in impianto (macchine fisse, robot, veicoli LGV/AGV, baie, sensori e PLC). Ogni dato raccolto entra automaticamente nei calcoli collegati.
                     </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35 font-bold">
+                        {activeCount} attivi
+                      </span>
+                      {disabledCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/35 font-bold">
+                          {disabledCount} disattivati
+                        </span>
+                      )}
+                      {absentCount > 0 && (
+                        <span className="px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-bold">
+                          {absentCount} non ancora presenti
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-slate-800 text-slate-300 border border-slate-700 self-start sm:self-auto">
-                    LIVE CONFIG
-                  </span>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddMachineTarget('activePlant');
+                      setIsAddMachineModalOpen(true);
+                    }}
+                    className="px-5 py-3 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white text-sm font-mono font-bold flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 transition-all cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-5 h-5" />
+                    <span>Aggiungi Macchinario / Nodo</span>
+                  </button>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 font-mono text-xs">
-                  {PLANT_MACHINERY_NODES.map(node => {
-                    const isActive = activeKeys.includes(node.key);
-                    return (
-                      <div
-                        key={node.key}
-                        className={`p-3.5 rounded-xl border flex flex-col justify-between gap-3 transition-all ${
-                          isActive
-                            ? 'bg-gradient-to-br from-emerald-950/40 via-slate-950 to-slate-900 border-emerald-500/40 shadow-xs'
-                            : 'bg-slate-950/50 border-slate-800/80 opacity-75 hover:opacity-100 hover:border-slate-700'
+                {/* Filter + Search bar */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5 text-xs font-mono">
+                    {([
+                      { id: 'all', label: `Tutti (${allEntries.length})` },
+                      { id: 'active', label: `Attivi (${activeCount})` },
+                      { id: 'inactive', label: `Disattivati / Assenti (${disabledCount + absentCount})` },
+                    ] as const).map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setUnifiedNodeFilter(tab.id)}
+                        className={`px-3 py-1.5 rounded-lg border font-bold cursor-pointer transition-colors ${
+                          unifiedNodeFilter === tab.id
+                            ? 'bg-cyan-600/30 border-cyan-500/60 text-cyan-100'
+                            : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
                         }`}
                       >
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-bold text-slate-200 text-xs truncate">
-                              {node.label.split('(')[0].trim()}
-                            </span>
-                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold border shrink-0 ${
-                              isActive
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                : 'bg-slate-800 text-slate-500 border-slate-700'
-                            }`}>
-                              {isActive ? 'INSTALLATO' : 'ASSENTE'}
-                            </span>
-                          </div>
-                          <p className="text-[10px] text-slate-400 line-clamp-2 leading-snug">
-                            {node.desc}
-                          </p>
-                          <div className="text-[9px] text-cyan-400 pt-0.5">
-                            Calcoli associati: [{node.calcIds.join(', ')}]
-                          </div>
-                        </div>
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
 
-                        <button
-                          type="button"
-                          onClick={() => handleToggleNodeInActivePlant(node.key)}
-                          className={`w-full py-1.5 px-2.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer border ${
-                            isActive
-                              ? 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border-rose-500/40 hover:border-rose-400'
-                              : 'bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-300 border-emerald-500/40 hover:border-emerald-400'
-                          }`}
-                        >
-                          {isActive ? (
-                            <>
-                              <Trash2 className="w-3 h-3 text-rose-400" />
-                              <span>Rimuovi Macchinario</span>
-                            </>
-                          ) : (
-                            <>
-                              <Plus className="w-3 h-3 text-emerald-400" />
-                              <span>+ Aggiungi all'Impianto</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    );
-                  })}
+                  <div className="relative w-full sm:w-72">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={unifiedNodeSearch}
+                      onChange={e => setUnifiedNodeSearch(e.target.value)}
+                      placeholder="Cerca macchina, tag PLC, reparto..."
+                      className="w-full pl-8 pr-8 py-1.5 rounded-lg bg-slate-950 border border-slate-800 focus:border-cyan-500 focus:outline-none text-xs font-mono text-slate-100 placeholder:text-slate-500"
+                    />
+                    {unifiedNodeSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setUnifiedNodeSearch('')}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {/* Single Unified Grid */}
+                {filteredEntries.length === 0 ? (
+                  <div className="p-8 rounded-xl bg-slate-950/70 border border-slate-800 text-center text-xs font-mono text-slate-400">
+                    Nessun macchinario o nodo corrisponde al filtro selezionato.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {filteredEntries.map(entry => {
+                      if (entry.kind === 'machine') {
+                        const mac = entry.machine;
+                        const targetNodeKey = mapMachineTipoToNodeKey(mac.tipo, mac.nome);
+                        const matchingNode = PLANT_MACHINERY_NODES.find(n => n.key === targetNodeKey);
+                        const authorizedOpsCount = users.filter(u => {
+                          if (u.ruolo !== 'Operatore di Linea') return false;
+                          if (!matchingNode) return true;
+                          return !u.allowedMachineIds || u.allowedMachineIds.includes(matchingNode.key);
+                        }).length;
+                        const isAlarm = mac.stato === 'ALLARME';
+
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`p-3.5 rounded-xl border space-y-2.5 font-mono text-xs flex flex-col justify-between transition-all ${
+                              !entry.isActive
+                                ? 'bg-slate-950/60 border-slate-800 opacity-75'
+                                : isAlarm
+                                ? 'bg-rose-950/20 border-rose-500/50'
+                                : 'bg-slate-950 border-emerald-500/35'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[10px] text-cyan-300 font-semibold truncate">
+                                    {mac.encyclopediaId || mac.id}
+                                  </div>
+                                  <span className="font-bold text-slate-100 block truncate">{mac.nome}</span>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                                    !entry.isActive
+                                      ? 'bg-slate-800 text-slate-400 border-slate-700'
+                                      : isAlarm
+                                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                  }`}
+                                >
+                                  {!entry.isActive ? 'DISATTIVATO' : isAlarm ? 'ALLARME' : 'ATTIVO'}
+                                </span>
+                              </div>
+
+                              {(mac.manufacturer || mac.nodeType) && (
+                                <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
+                                  {mac.manufacturer && <span className="text-slate-200 font-semibold">{mac.manufacturer}</span>}
+                                  {mac.nodeType && <span className="text-cyan-400">· {mac.nodeType}</span>}
+                                </div>
+                              )}
+
+                              <div className="text-[11px] text-slate-400 truncate">
+                                Reparto: <span className="text-slate-300">{mac.reparto}</span>
+                              </div>
+
+                              <div className="text-[10px] text-amber-300/90 flex items-center gap-1 flex-wrap">
+                                <span>PLC:</span> <code className="bg-slate-900 px-1 py-0.5 rounded truncate max-w-full">{mac.plcTag}</code>
+                              </div>
+
+                              {matchingNode && (
+                                <div className="text-[10px] text-cyan-400">
+                                  Calcoli alimentati: [{matchingNode.calcIds.join(', ')}]
+                                </div>
+                              )}
+
+                              {mac.telemetria && Object.keys(mac.telemetria).length > 0 && (
+                                <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400 flex flex-wrap gap-1">
+                                  {Object.entries(mac.telemetria).map(([k, v]) => (
+                                    <span key={k} className="bg-slate-900/90 px-1.5 py-0.5 rounded text-cyan-300">
+                                      {k}: <strong>{String(v)}</strong>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="space-y-2 pt-2 border-t border-slate-800/80">
+                              <div className="flex items-center justify-between text-[10px] text-slate-400">
+                                <span className="flex items-center gap-1">
+                                  <Users className="w-3 h-3 text-cyan-400" />
+                                  <span>Operatori: <strong className="text-white">{authorizedOpsCount}</strong></span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveTab('operators')}
+                                  className="text-cyan-400 hover:underline cursor-pointer"
+                                >
+                                  Gestisci
+                                </button>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleMachineStateInActivePlant(mac.id)}
+                                  className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                    entry.isActive
+                                      ? 'bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 border-amber-500/40'
+                                      : 'bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border-emerald-500/40'
+                                  }`}
+                                >
+                                  {entry.isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                                  <span>{entry.isActive ? 'Disattiva' : 'Attiva'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMachineFromActivePlant(mac.id)}
+                                  className="py-1.5 px-2.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                                  title={`Rimuovi "${mac.nome}"`}
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  <span>Rimuovi</span>
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (entry.kind === 'agv') {
+                        const agv = entry.agv;
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`p-3.5 rounded-xl border space-y-2.5 font-mono text-xs flex flex-col justify-between transition-all ${
+                              entry.isActive
+                                ? 'bg-slate-950 border-emerald-500/35'
+                                : 'bg-slate-950/60 border-slate-800 opacity-75'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[10px] text-emerald-400 font-semibold flex items-center gap-1">
+                                    <Truck className="w-3 h-3" />
+                                    <span>VEICOLO MOBILE</span>
+                                  </div>
+                                  <span className="font-bold text-white block truncate">{agv.id}</span>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                                    !entry.isActive
+                                      ? 'bg-slate-800 text-slate-400 border-slate-700'
+                                      : agv.stato === 'IN_CARICA'
+                                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                      : 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
+                                  }`}
+                                >
+                                  {entry.isActive ? agv.stato : 'DISATTIVATO'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-400 truncate">{agv.modello}</div>
+                              <div className="text-[10px] text-slate-400 truncate">Pos: <span className="text-slate-200">{agv.posizione}</span></div>
+                              <div className="text-[10px] text-cyan-400">Calcoli alimentati: [16, 17, 19]</div>
+                              <div className="pt-2 border-t border-slate-800 text-[10px] flex flex-wrap gap-1">
+                                <span className="bg-slate-900/90 px-1.5 py-0.5 rounded text-cyan-300">
+                                  batteria_soc: <strong className={agv.batteriaSoC > 50 ? 'text-emerald-400' : 'text-amber-400'}>{agv.batteriaSoC}%</strong>
+                                </span>
+                                <span className="bg-slate-900/90 px-1.5 py-0.5 rounded text-cyan-300">
+                                  temp: <strong>{agv.temperatura}°C</strong>
+                                </span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleAgvStateInActivePlant(agv.id)}
+                                className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                  entry.isActive
+                                    ? 'bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 border-amber-500/40'
+                                    : 'bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border-emerald-500/40'
+                                }`}
+                              >
+                                {entry.isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                                <span>{entry.isActive ? 'Disattiva' : 'Attiva'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAgvFromActivePlant(agv.id)}
+                                className="py-1.5 px-2.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Rimuovi</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (entry.kind === 'bay') {
+                        const bay = entry.bay;
+                        return (
+                          <div
+                            key={entry.key}
+                            className={`p-3.5 rounded-xl border space-y-2.5 font-mono text-xs flex flex-col justify-between transition-all ${
+                              entry.isActive
+                                ? 'bg-slate-950 border-emerald-500/35'
+                                : 'bg-slate-950/60 border-slate-800 opacity-75'
+                            }`}
+                          >
+                            <div className="space-y-2">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[10px] text-purple-300 font-semibold flex items-center gap-1">
+                                    <Building2 className="w-3 h-3" />
+                                    <span>BAIA {bay.tipo}</span>
+                                  </div>
+                                  <span className="font-bold text-white block truncate">{bay.nome}</span>
+                                </div>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[10px] font-bold border shrink-0 ${
+                                    !entry.isActive
+                                      ? 'bg-slate-800 text-slate-400 border-slate-700'
+                                      : bay.stato === 'OCCUPATA'
+                                      ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
+                                      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                  }`}
+                                >
+                                  {entry.isActive ? bay.stato : 'DISATTIVATA'}
+                                </span>
+                              </div>
+                              {bay.camionAssegnato && (
+                                <div className="text-[10px] text-amber-300/90 truncate">
+                                  Veicolo: {bay.camionAssegnato}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-cyan-400">Calcoli alimentati: [1, 2, 3, 10, 12, 13]</div>
+                            </div>
+                            <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleBayStateInActivePlant(bay.id)}
+                                className={`flex-1 py-1.5 px-2 rounded-lg text-[10px] font-bold border flex items-center justify-center gap-1 cursor-pointer transition-colors ${
+                                  entry.isActive
+                                    ? 'bg-amber-950/40 hover:bg-amber-900/50 text-amber-200 border-amber-500/40'
+                                    : 'bg-emerald-600/25 hover:bg-emerald-600/40 text-emerald-200 border-emerald-500/40'
+                                }`}
+                              >
+                                {entry.isActive ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
+                                <span>{entry.isActive ? 'Disattiva' : 'Attiva'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveBayFromActivePlant(bay.id)}
+                                className="py-1.5 px-2.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Rimuovi</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      // Absent standard plant node / machine family -> 1-click Add directly inside the same single grid
+                      const node = entry.node;
+                      return (
+                        <div
+                          key={entry.key}
+                          className="p-3.5 rounded-xl bg-slate-950/40 border border-dashed border-slate-700 hover:border-emerald-500/50 space-y-2.5 font-mono text-xs flex flex-col justify-between transition-all"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-start justify-between gap-2">
+                              <span className="font-bold text-slate-300 leading-snug">
+                                {node.label.split('(')[0].trim()}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-slate-800 text-slate-400 border border-slate-700 shrink-0">
+                                NON PRESENTE
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-sans text-slate-400 leading-snug">{node.desc}</p>
+                            <div className="text-[10px] text-cyan-400/80">
+                              Calcoli alimentati: [{node.calcIds.join(', ')}]
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleNodeInActivePlant(node.key)}
+                            className="w-full py-2 px-3 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/40 text-emerald-200 border border-emerald-500/40 hover:border-emerald-400 text-[11px] font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Aggiungi all'Impianto</span>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             );
           })()}
-
-          {/* Section: Machinery & Sensors */}
-          <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3">
-              <div>
-                <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
-                  <Boxes className="w-4 h-4 text-cyan-400" />
-                  Macchinari di Fabbrica & Tag PLC Rilevati ({activeTenant.plantTopology?.macchinari.length || 0})
-                </h4>
-                <p className="text-[11px] font-mono text-slate-400 mt-0.5">
-                  Elenco delle macchine connesse per {activeTenant.nome}. Puoi aggiungere nuovi nodi o rimuoverne singoli.
-                </p>
-              </div>
-
-              {/* PULSANTE AGGIUNGI MACCHINARIO / NODO */}
-              <button
-                type="button"
-                onClick={() => {
-                  setAddMachineTarget('activePlant');
-                  setIsAddMachineModalOpen(true);
-                }}
-                className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-cyan-600 to-emerald-600 hover:from-cyan-500 hover:to-emerald-500 text-white text-xs font-mono font-bold flex items-center gap-1.5 shadow-md shadow-cyan-600/20 transition-all cursor-pointer self-start sm:self-auto"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>+ Aggiungi Macchinario / Nodo</span>
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-              {activeTenant.plantTopology?.macchinari.map(mac => {
-                // Count operators authorized for this machine
-                const targetNodeKey = mapMachineTipoToNodeKey(mac.tipo, mac.nome);
-                const matchingNode = PLANT_MACHINERY_NODES.find(n => n.key === targetNodeKey);
-                const authorizedOpsCount = users.filter(u => {
-                  if (u.ruolo !== 'Operatore di Linea') return false;
-                  if (!matchingNode) return true;
-                  return !u.allowedMachineIds || u.allowedMachineIds.includes(matchingNode.key);
-                }).length;
-
-                return (
-                  <div
-                    key={mac.id}
-                    className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2 font-mono text-xs flex flex-col justify-between"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          {mac.encyclopediaId && (
-                            <div className="text-[10px] text-cyan-300 font-semibold tabular-nums">
-                              {mac.encyclopediaId}
-                            </div>
-                          )}
-                          <span className="font-bold text-slate-100 block truncate">{mac.nome}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                            {mac.stato}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveMachineFromActivePlant(mac.id)}
-                            className="px-2 py-0.5 rounded-lg bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-500/40 hover:border-rose-400 text-[10px] font-bold flex items-center gap-1 transition-colors cursor-pointer"
-                            title={`Rimuovi singola unità "${mac.nome}"`}
-                          >
-                            <Trash2 className="w-3 h-3" />
-                            <span>Rimuovi</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      {(mac.manufacturer || mac.nodeType) && (
-                        <div className="text-[10px] text-slate-400 flex items-center gap-1.5 flex-wrap">
-                          {mac.manufacturer && <span className="text-slate-200 font-semibold">{mac.manufacturer}</span>}
-                          {mac.country && <span>({mac.country})</span>}
-                          {mac.nodeType && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-cyan-400">{mac.nodeType}</span>
-                            </>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="text-[11px] text-slate-400">
-                        Reparto: <span className="text-slate-300">{mac.reparto}</span>
-                      </div>
-
-                      <div className="text-[10px] text-amber-300/90 flex items-center gap-1 flex-wrap">
-                        <span>PLC Tag:</span> <code className="bg-slate-900 px-1 py-0.5 rounded">{mac.plcTag}</code>
-                      </div>
-
-                      {mac.templateCsv && (
-                        <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                          <span>CSV:</span> <span className="text-slate-300">{mac.templateCsv}</span>
-                        </div>
-                      )}
-
-                      {mac.telemetria && (
-                        <div className="pt-2 border-t border-slate-800 text-[10px] text-slate-400 flex flex-wrap gap-x-2 gap-y-1">
-                          {Object.entries(mac.telemetria).map(([k, v]) => (
-                            <span key={k} className="bg-slate-900/80 px-1.5 py-0.5 rounded text-cyan-300">
-                              {k}: <strong>{String(v)}</strong>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-[10px] text-slate-400">
-                      <span className="flex items-center gap-1">
-                        <Users className="w-3 h-3 text-cyan-400" />
-                        <span>Operatori autorizzati: <strong className="text-white">{authorizedOpsCount}</strong></span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('operators')}
-                        className="text-cyan-400 hover:underline cursor-pointer"
-                      >
-                        Gestisci
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Section: AGV / LGV Fleet */}
-          <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
-            <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
-              <Truck className="w-4 h-4 text-emerald-400" />
-              Flotta Veicoli Autonomi LGV / AGV / AMR ({activeTenant.plantTopology?.flottaAgv.length || 0})
-            </h4>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 font-mono text-xs">
-              {activeTenant.plantTopology?.flottaAgv.map(agv => (
-                <div
-                  key={agv.id}
-                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-white">{agv.id}</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                      agv.stato === 'MISSIONE'
-                        ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40'
-                        : agv.stato === 'IN_CARICA'
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-slate-800 text-slate-400 border-slate-700'
-                    }`}>
-                      {agv.stato}
-                    </span>
-                  </div>
-
-                  <div className="text-[11px] text-slate-400 truncate">{agv.modello}</div>
-
-                  <div className="flex items-center justify-between text-[11px] pt-1">
-                    <span className="text-slate-400">Batteria SoC:</span>
-                    <span className={`font-bold ${agv.batteriaSoC > 50 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                      {agv.batteriaSoC}% ({agv.temperatura}°C)
-                    </span>
-                  </div>
-
-                  <div className="text-[10px] text-slate-500 truncate">
-                    Pos: <span className="text-slate-300">{agv.posizione}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Section: Loading / Unloading Bays */}
-          <div className="p-6 rounded-2xl bg-slate-900 border border-slate-800 shadow-xl space-y-4">
-            <h4 className="text-xs font-bold font-mono text-white flex items-center gap-2">
-              <Building2 className="w-4 h-4 text-purple-400" />
-              Baie di Carico e Scarico Inbound / Outbound ({activeTenant.plantTopology?.baie.length || 0})
-            </h4>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 font-mono text-xs">
-              {activeTenant.plantTopology?.baie.map(baia => (
-                <div
-                  key={baia.id}
-                  className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold text-white">{baia.nome}</span>
-                    <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                      baia.stato === 'LIBERA'
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                        : baia.stato === 'OCCUPATA'
-                        ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
-                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                    }`}>
-                      {baia.stato}
-                    </span>
-                  </div>
-
-                  <div className="text-[11px] text-slate-400">
-                    Tipo: <span className="text-cyan-300 font-bold">{baia.tipo}</span>
-                  </div>
-
-                  {baia.camionAssegnato && (
-                    <div className="text-[10px] text-amber-300/90 truncate">
-                      Veicolo: {baia.camionAssegnato}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
         </div>
       )}
 

@@ -489,10 +489,51 @@ export const QuantumCatalog: React.FC<Props> = ({
   const hasActiveCsvData =
     Object.keys(activeCsvSnapshot.params).length > 0 || activeCsvSnapshot.uploads.length > 0;
 
-  const buildTenantFormInputs = React.useCallback((tenantId?: string) => {
+  const extractLivePlantTopologyInputs = React.useCallback((tenant?: FactoryTenant): Record<string, any> => {
+    const topo = tenant?.plantTopology;
+    if (!topo) return {};
+    const out: Record<string, any> = {};
+    if (Array.isArray(topo.macchinari)) {
+      for (const m of topo.macchinari) {
+        if (!m || m.stato === 'STANDBY' || !m.telemetria || typeof m.telemetria !== 'object') continue;
+        for (const [k, v] of Object.entries(m.telemetria)) {
+          if (v === undefined || v === null || v === '') continue;
+          const norm = parseFlexibleInput(v, k);
+          if (norm !== undefined) out[k] = norm;
+        }
+      }
+    }
+    if (Array.isArray(topo.flottaAgv) && topo.flottaAgv.length > 0) {
+      const activeAgvs = topo.flottaAgv.filter(a => a.stato !== 'IDLE');
+      out.navette_attive = activeAgvs.length;
+      if (activeAgvs.length > 0) {
+        const avgSoc = Number((activeAgvs.reduce((s, a) => s + Number(a.batteriaSoC || 0), 0) / activeAgvs.length).toFixed(1));
+        out.livello_batteria_soc_pct = avgSoc;
+        out.temperatura_batteria_c = Math.max(...activeAgvs.map(a => Number(a.temperatura || 30)));
+        out.telemetria_batterie_agv = activeAgvs.map(a => ({
+          id: a.id,
+          SoC: a.batteriaSoC,
+          Temp: a.temperatura,
+        }));
+      }
+    }
+    if (Array.isArray(topo.baie) && topo.baie.length > 0) {
+      const activeBays = topo.baie.filter(b => b.stato !== 'MANUTENZIONE');
+      const freeBays = activeBays.filter(b => b.stato === 'LIBERA').length;
+      const occupiedBays = activeBays.filter(b => b.stato === 'OCCUPATA').length;
+      out.baie_totali = activeBays.length;
+      out.baie_libere = freeBays;
+      out.baie_disponibili = Math.max(1, freeBays);
+      if (occupiedBays > 0) out.camion_attesa = occupiedBays;
+    }
+    return out;
+  }, []);
+
+  const buildTenantFormInputs = React.useCallback((tenantId?: string, tenant?: FactoryTenant) => {
     const fresh: Record<number, Record<string, any>> = {};
+    const liveTopoInputs = extractLivePlantTopologyInputs(tenant);
     for (const c of QUANTUM_CALCULATIONS) {
-      fresh[c.id] = { ...c.defaultInputs };
+      fresh[c.id] = { ...c.defaultInputs, ...liveTopoInputs };
     }
     if (tenantId) {
       try {
@@ -515,10 +556,10 @@ export const QuantumCatalog: React.FC<Props> = ({
       } catch {}
     }
     return fresh;
-  }, []);
+  }, [extractLivePlantTopologyInputs]);
 
   const [formInputs, setFormInputs] = useState<Record<number, Record<string, any>>>(() =>
-    buildTenantFormInputs(activeTenant?.id)
+    buildTenantFormInputs(activeTenant?.id, activeTenant)
   );
   const [results, setResults] = useState<Record<number, any>>({});
   const lastComputedTenantRef = React.useRef<string | undefined>(undefined);
@@ -532,8 +573,8 @@ export const QuantumCatalog: React.FC<Props> = ({
     setSimComparisonResult(null);
     setSimPrimaInputs({});
     setSimDopoInputs({});
-    setFormInputs(buildTenantFormInputs(activeTenant?.id));
-  }, [activeTenant?.id, buildTenantFormInputs]);
+    setFormInputs(buildTenantFormInputs(activeTenant?.id, activeTenant));
+  }, [activeTenant?.id, activeTenant?.plantTopology?.lastSyncTimestamp, buildTenantFormInputs]);
 
   // When importedInputs changes from CSV upload, inject them immediately into all calculations
   useEffect(() => {
@@ -726,13 +767,14 @@ export const QuantumCatalog: React.FC<Props> = ({
     setIsRecomputingAll(true);
     setRecomputeProgress({ current: 0, total: targetCalcs.length });
     const targetTenantId = activeTenant?.id;
+    const liveTopoInputs = extractLivePlantTopologyInputs(activeTenant);
     const newResults: Record<number, any> = {};
 
     try {
       let count = 0;
       for (const calc of targetCalcs) {
         if (activeTenantIdRef.current !== targetTenantId) return;
-        const raw = { ...(calc.defaultInputs || {}), ...(formInputs[calc.id] || {}) };
+        const raw = { ...(calc.defaultInputs || {}), ...liveTopoInputs, ...(formInputs[calc.id] || {}) };
         const inputs: Record<string, any> = {};
         for (const [k, v] of Object.entries(raw)) {
           const parsed = parseFlexibleInput(v, k);
@@ -747,7 +789,7 @@ export const QuantumCatalog: React.FC<Props> = ({
       }
       if (activeTenantIdRef.current === targetTenantId) {
         setResults(newResults);
-        setToastMessage(`Ricalcolo completato con successo: aggiornati tutti i ${targetCalcs.length} calcoli con telemetria e timestamp live!`);
+        setToastMessage(`Ricalcolo completato: aggiornati tutti i ${targetCalcs.length} calcoli dai macchinari registrati in ${activeTenant?.nome || 'impianto'}!`);
         setTimeout(() => setToastMessage(null), 4000);
       }
     } catch (err) {
@@ -764,7 +806,7 @@ export const QuantumCatalog: React.FC<Props> = ({
     const currentTenantId = activeTenant?.id;
     const tenantChanged = lastComputedTenantRef.current !== currentTenantId;
     lastComputedTenantRef.current = currentTenantId;
-    const activeFormInputs = tenantChanged ? buildTenantFormInputs(currentTenantId) : formInputs;
+    const activeFormInputs = tenantChanged ? buildTenantFormInputs(currentTenantId, activeTenant) : formInputs;
 
     // 1. Sync from scanSummary notifications ONLY if matching activeTenant
     const notifResults: Record<number, any> = {};
@@ -910,30 +952,13 @@ export const QuantumCatalog: React.FC<Props> = ({
     return pool;
   }, [activeTenant, plantSupportedCalcs, selectedDepartment, selectedCategory, searchQuery, searchTableQuery]);
 
-  // Se cambiano i calcoli supportati dallo stabilimento o il gruppo selezionato, mantieni un gruppo valido e un calcolo selezionato coerente
+  // Mantieni un calcolo selezionato valido quando cambiano i filtri senza rimbalzare via se l'utente clicca un tab con 0 calcoli attivi
   useEffect(() => {
     if (plantSupportedCalcs.length === 0) return;
-    const currentDep = DEPARTMENT_FILTERS.find(d => d.id === selectedDepartment && d.id !== 'ALL');
-    const hasCalcsInCurrentDep = currentDep
-      ? plantSupportedCalcs.some(c => currentDep.calcIds.includes(c.id))
-      : false;
-
-    if (!hasCalcsInCurrentDep) {
-      const firstValidDep = DEPARTMENT_FILTERS.find(
-        d => d.id !== 'ALL' && plantSupportedCalcs.some(c => d.calcIds.includes(c.id))
-      );
-      if (firstValidDep) {
-        setSelectedDepartment(firstValidDep.id);
-        const firstCalc = plantSupportedCalcs.find(c => firstValidDep.calcIds.includes(c.id));
-        if (firstCalc) setSelectedCalcId(firstCalc.id);
-        return;
-      }
-    }
-
     if (displayedCalculations.length > 0 && !displayedCalculations.some(c => c.id === selectedCalcId)) {
       setSelectedCalcId(displayedCalculations[0].id);
     }
-  }, [plantSupportedCalcs, selectedDepartment, displayedCalculations, selectedCalcId]);
+  }, [plantSupportedCalcs, displayedCalculations, selectedCalcId]);
 
   // Gli utenti non amministratori visualizzano esclusivamente la modalità a tabella focalizzata con calcolo ingrandito
   useEffect(() => {
@@ -2028,8 +2053,13 @@ export const QuantumCatalog: React.FC<Props> = ({
             {/* Tabella dei soli pulsanti */}
             <div className="flex flex-col gap-2 max-h-[calc(100vh-210px)] min-h-[300px] overflow-y-auto pr-1 custom-scrollbar">
               {tableCalculations.length === 0 ? (
-                <div className="p-4 text-center text-sm text-slate-500 border border-dashed border-slate-800 rounded-xl">
-                  Nessun calcolo inerente per questo filtro.
+                <div className="p-4 text-center text-xs font-sans text-slate-300 border border-dashed border-amber-500/40 bg-amber-950/20 rounded-xl space-y-2">
+                  <div className="font-mono font-bold text-amber-300">
+                    Nessun calcolo attivo in "{DEPARTMENT_FILTERS.find(d => d.id === selectedDepartment)?.label || 'questo filtro'}"
+                  </div>
+                  <p className="text-slate-400 leading-relaxed">
+                    In <strong>{activeTenant?.nome}</strong> non risultano ancora installati i macchinari per questi calcoli. Aggiungili da <strong>Gestione Impianti e Nodi → + Aggiungi Macchinario / Nodo</strong> oppure seleziona <strong>Barilla - Stabilimento Foggia (Catalogo Completo Test)</strong> dove sono già attivi tutti i 27 calcoli.
+                  </p>
                 </div>
               ) : (
                 tableCalculations.map(c => {

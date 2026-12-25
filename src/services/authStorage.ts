@@ -9,6 +9,26 @@ import {
   TOPOLOGY_SANTANNA,
   TOPOLOGY_SANTANNA_LANZO
 } from './plantAutoDiscovery';
+import { applyFullCatalogShowcaseToTopology } from '../data/showcaseCatalogPlant';
+
+const ALL_PLANT_NODE_KEYS = [
+  'BEMA_FASCIATORE',
+  'FLOTTA_LGV',
+  'SMARTSTORE',
+  'BAIE_INBOUND_OUTBOUND',
+  'ISOLA_ROBOT',
+  'WOODPECKER',
+  'RAPTOR',
+  'QUALITA_TRACCIABILITA',
+  'SMART_TRACK',
+  'MACCHINE_OEM',
+  'FLUIDI_PROCESSO',
+  'STRUMENTAZIONE',
+  'CONTROLLO_SW',
+  'ORCHESTRAZIONE_END_TO_END',
+];
+
+const SHOWCASE_MIGRATION_KEY = 'joker80_showcase_foggia_v1';
 
 export const INITIAL_USERS: UserAccount[] = [
   {
@@ -30,7 +50,7 @@ export const INITIAL_USERS: UserAccount[] = [
     tenantId: 'barilla',
     azienda: 'Barilla G. e R. Fratelli',
     allowedTenantIds: ['barilla', 'barilla-novara', 'barilla-foggia'],
-    allowedMachineIds: ['BEMA_FASCIATORE', 'FLOTTA_LGV', 'SMARTSTORE', 'BAIE_INBOUND_OUTBOUND', 'ISOLA_ROBOT', 'WOODPECKER', 'RAPTOR', 'QUALITA_TRACCIABILITA'],
+    allowedMachineIds: [...ALL_PLANT_NODE_KEYS],
     attivo: true,
     createdAt: '2026-01-10'
   },
@@ -44,7 +64,7 @@ export const INITIAL_USERS: UserAccount[] = [
     tenantId: 'nestle',
     azienda: 'Nestlé Italiana',
     allowedTenantIds: ['nestle', 'nestle-benevento', 'nestle-perugia'],
-    allowedMachineIds: ['BEMA_FASCIATORE', 'FLOTTA_LGV', 'SMARTSTORE', 'BAIE_INBOUND_OUTBOUND', 'ISOLA_ROBOT', 'RAPTOR'],
+    allowedMachineIds: [...ALL_PLANT_NODE_KEYS],
     attivo: true,
     createdAt: '2026-01-15'
   },
@@ -58,7 +78,7 @@ export const INITIAL_USERS: UserAccount[] = [
     tenantId: 'ferrero-alba',
     azienda: 'Ferrero S.p.A.',
     allowedTenantIds: ['ferrero-alba', 'ferrero-pozzuolo'],
-    allowedMachineIds: ['BEMA_FASCIATORE', 'FLOTTA_LGV', 'SMARTSTORE', 'BAIE_INBOUND_OUTBOUND', 'ISOLA_ROBOT', 'WOODPECKER', 'RAPTOR', 'QUALITA_TRACCIABILITA'],
+    allowedMachineIds: [...ALL_PLANT_NODE_KEYS],
     attivo: true,
     createdAt: '2026-02-15'
   },
@@ -86,7 +106,7 @@ export const INITIAL_USERS: UserAccount[] = [
     tenantId: 'santanna',
     azienda: 'Acqua Sant\'Anna',
     allowedTenantIds: ['santanna', 'santanna-lanzo'],
-    allowedMachineIds: ['BEMA_FASCIATORE', 'FLOTTA_LGV', 'SMARTSTORE', 'BAIE_INBOUND_OUTBOUND', 'ISOLA_ROBOT', 'RAPTOR'],
+    allowedMachineIds: [...ALL_PLANT_NODE_KEYS],
     attivo: true,
     createdAt: '2026-02-10'
   },
@@ -216,7 +236,7 @@ export const INITIAL_TENANTS: FactoryTenant[] = [
   },
   {
     id: 'barilla-foggia',
-    nome: 'Barilla - Stabilimento Foggia',
+    nome: 'Barilla - Stabilimento Foggia (Catalogo Completo Test)',
     azienda: 'Barilla G. e R. Fratelli',
     numeroStabilimento: 3,
     sito: 'Foggia, Puglia (FG)',
@@ -226,11 +246,7 @@ export const INITIAL_TENANTS: FactoryTenant[] = [
     connectionStatus: 'CONNESSO',
     qpuTarget: 'Simulatore CUDA-Q TensorNet',
     logoColor: '#1d4ed8',
-    plantTopology: {
-      ...TOPOLOGY_BARILLA_FOGGIA,
-      qubitCapacity: 48,
-      lastSyncTimestamp: new Date().toISOString()
-    },
+    plantTopology: applyFullCatalogShowcaseToTopology(TOPOLOGY_BARILLA_FOGGIA, 'FOGGIA'),
     operatoriAssegnati: ['op_barilla'],
     createdAt: '2026-02-05'
   },
@@ -491,6 +507,21 @@ export const AuthStorage = {
               hasChanges = true;
             }
           }
+          // Migrazione automatica: ogni Responsabile di Stabilimento riceve tutti i 14 nodi (#1-#27)
+          if (user.ruolo === 'Responsabile di Stabilimento') {
+            const current = new Set(user.allowedMachineIds || []);
+            let added = false;
+            for (const key of ALL_PLANT_NODE_KEYS) {
+              if (!current.has(key)) {
+                current.add(key);
+                added = true;
+              }
+            }
+            if (added) {
+              user.allowedMachineIds = Array.from(current);
+              hasChanges = true;
+            }
+          }
         }
 
         // Sanitize and ensure 100% unique IDs across all users
@@ -592,6 +623,23 @@ export const AuthStorage = {
           return item;
         });
 
+        // Migrazione una-tantum: popola barilla-foggia con 1 macchinario per ogni tipologia anagrafica
+        if (!localStorage.getItem(SHOWCASE_MIGRATION_KEY)) {
+          const fIdx = enriched.findIndex(t => t.id === 'barilla-foggia');
+          if (fIdx >= 0) {
+            enriched[fIdx] = {
+              ...enriched[fIdx],
+              nome: 'Barilla - Stabilimento Foggia (Catalogo Completo Test)',
+              plantTopology: applyFullCatalogShowcaseToTopology(
+                enriched[fIdx].plantTopology || TOPOLOGY_BARILLA_FOGGIA,
+                'FOGGIA'
+              ),
+            };
+            modified = true;
+          }
+          localStorage.setItem(SHOWCASE_MIGRATION_KEY, '1');
+        }
+
         if (modified) {
           localStorage.setItem(STORAGE_KEY_TENANTS, JSON.stringify(enriched));
         }
@@ -651,7 +699,17 @@ export const AuthStorage = {
   getCurrentUser: (): UserAccount | null => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_CURRENT_USER);
-      if (saved) return JSON.parse(saved);
+      if (saved) {
+        const parsed: UserAccount = JSON.parse(saved);
+        if (parsed.ruolo === 'Responsabile di Stabilimento') {
+          const merged = Array.from(new Set([...(parsed.allowedMachineIds || []), ...ALL_PLANT_NODE_KEYS]));
+          if (merged.length !== (parsed.allowedMachineIds || []).length) {
+            parsed.allowedMachineIds = merged;
+            localStorage.setItem(STORAGE_KEY_CURRENT_USER, JSON.stringify(parsed));
+          }
+        }
+        return parsed;
+      }
     } catch (e) {
       console.error(e);
     }

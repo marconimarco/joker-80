@@ -1,29 +1,42 @@
-import React, { useState } from 'react';
-import { 
-  Bell, 
-  AlertTriangle, 
-  CheckCircle2, 
-  Info, 
-  RotateCw, 
-  Activity, 
-  Cpu, 
-  Server, 
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import {
+  Bell,
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  RotateCw,
+  Cpu,
+  Server,
   ChevronRight,
   Filter,
   Flame,
   Zap,
-  Clock
+  Clock,
+  Building2,
+  Factory,
+  ExternalLink
 } from 'lucide-react';
-import { PlantNotification, AutoScanSummary } from '../services/plantTelemetryScanner';
+import {
+  PlantNotification,
+  AutoScanSummary,
+  PlantTelemetryScanner
+} from '../services/plantTelemetryScanner';
 import { FactoryTenant, QuantumCalculationMeta } from '../types/quantum';
-import { QUANTUM_CALCULATIONS } from '../data/calculationsMeta';
 
 interface Props {
   summary: AutoScanSummary | null;
   isScanning: boolean;
   onRefreshScan: () => void;
   activeTenant: FactoryTenant;
+  tenants?: FactoryTenant[];
+  onSelectTenant?: (tenant: FactoryTenant) => void;
   onOpenCircuit: (calc: QuantumCalculationMeta, state?: string) => void;
+}
+
+interface ScopedNotification extends PlantNotification {
+  stabilimentoId: string;
+  stabilimentoNome: string;
+  numeroStabilimento?: string | number;
 }
 
 export const NotificationsView: React.FC<Props> = ({
@@ -31,21 +44,192 @@ export const NotificationsView: React.FC<Props> = ({
   isScanning,
   onRefreshScan,
   activeTenant,
-  onOpenCircuit
+  tenants = [],
+  onSelectTenant,
+  onOpenCircuit: _onOpenCircuit
 }) => {
+  const companyPlants = useMemo(() => {
+    const activeCompany = (activeTenant.azienda || '').trim().toLowerCase();
+    if (!activeCompany || tenants.length === 0) return [activeTenant];
+    const matched = tenants.filter(
+      t => (t.azienda || '').trim().toLowerCase() === activeCompany
+    );
+    return matched.length > 0 ? matched : [activeTenant];
+  }, [tenants, activeTenant]);
+
+  const hasMultiplePlants = companyPlants.length > 1;
+
+  const [plantScope, setPlantScope] = useState<'ALL_COMPANY' | string>(() =>
+    hasMultiplePlants ? 'ALL_COMPANY' : activeTenant.id
+  );
   const [filterLevel, setFilterLevel] = useState<'ALL' | 'ANOMALIES' | 'CRITICO' | 'ATTENZIONE'>('ANOMALIES');
-  const [selectedNotif, setSelectedNotif] = useState<PlantNotification | null>(null);
+  const [selectedNotif, setSelectedNotif] = useState<ScopedNotification | null>(null);
   const [mobileTab, setMobileTab] = useState<'list' | 'detail'>('list');
 
-  const notifications = summary?.notifiche || [];
+  const [summariesByPlant, setSummariesByPlant] = useState<Record<string, AutoScanSummary>>(() => {
+    const init: Record<string, AutoScanSummary> = {};
+    if (summary && summary.stabilimentoId) {
+      init[summary.stabilimentoId] = summary;
+    }
+    return init;
+  });
+  const [isScanningAll, setIsScanningAll] = useState(false);
 
-  const filteredNotifs = notifications.filter(n => {
+  // Sync incoming single-plant summary into cache
+  useEffect(() => {
+    if (summary && summary.stabilimentoId) {
+      setSummariesByPlant(prev => ({ ...prev, [summary.stabilimentoId]: summary }));
+    }
+  }, [summary]);
+
+  // Reset scope sensibly when switching company
+  useEffect(() => {
+    setPlantScope(prev => {
+      if (hasMultiplePlants && prev === 'ALL_COMPANY') return 'ALL_COMPANY';
+      if (companyPlants.some(p => p.id === prev)) return prev;
+      return hasMultiplePlants ? 'ALL_COMPANY' : activeTenant.id;
+    });
+  }, [activeTenant.azienda, activeTenant.id, hasMultiplePlants, companyPlants]);
+
+  // Hydrate stored summaries for all company plants
+  useEffect(() => {
+    setSummariesByPlant(prev => {
+      let changed = false;
+      const next = { ...prev };
+      for (const plant of companyPlants) {
+        if (!next[plant.id]) {
+          const stored = PlantTelemetryScanner.getStoredSummary(plant.id);
+          if (stored) {
+            next[plant.id] = stored;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [companyPlants]);
+
+  const scanCompanyPlants = useCallback(async (targets: FactoryTenant[]) => {
+    if (targets.length === 0) return;
+    setIsScanningAll(true);
+    try {
+      const results = await Promise.all(
+        targets.map(async plant => {
+          const res = await PlantTelemetryScanner.scanPlantAndRun21Calculations(
+            plant,
+            'GATEWAY_AUTOSCAN'
+          );
+          return [plant.id, res] as const;
+        })
+      );
+      setSummariesByPlant(prev => {
+        const next = { ...prev };
+        for (const [id, res] of results) {
+          next[id] = res;
+        }
+        return next;
+      });
+    } catch (err) {
+      console.error('Multi-plant notifications scan error:', err);
+    } finally {
+      setIsScanningAll(false);
+    }
+  }, []);
+
+  // Automatically scan any sibling plants that don't have fresh data yet when in multi-plant view
+  useEffect(() => {
+    if (!hasMultiplePlants || plantScope !== 'ALL_COMPANY') return;
+    const missing = companyPlants.filter(p => !summariesByPlant[p.id]);
+    if (missing.length > 0) {
+      void scanCompanyPlants(missing);
+    }
+  }, [hasMultiplePlants, plantScope, companyPlants, summariesByPlant, scanCompanyPlants]);
+
+  const targetPlants = useMemo(() => {
+    if (plantScope === 'ALL_COMPANY' && hasMultiplePlants) return companyPlants;
+    const found = companyPlants.find(p => p.id === plantScope);
+    return found ? [found] : [activeTenant];
+  }, [plantScope, hasMultiplePlants, companyPlants, activeTenant]);
+
+  const aggregated = useMemo(() => {
+    let calcoliEseguiti = 0;
+    let totalCalcoliCap = 0;
+    let anomalieTrovate = 0;
+    let criticiCount = 0;
+    let attenzioneCount = 0;
+    let nonApplicabiliCount = 0;
+    let latestTimestamp = summary?.timestamp || '';
+    const allNotifs: ScopedNotification[] = [];
+
+    for (const plant of targetPlants) {
+      const plantSummary =
+        summariesByPlant[plant.id] ||
+        (summary?.stabilimentoId === plant.id ? summary : null);
+      if (!plantSummary) continue;
+
+      calcoliEseguiti += plantSummary.calcoliEseguiti;
+      totalCalcoliCap += 27;
+      anomalieTrovate += plantSummary.anomalieTrovate;
+      criticiCount += plantSummary.criticiCount;
+      attenzioneCount += plantSummary.attenzioneCount;
+      nonApplicabiliCount += plantSummary.nonApplicabiliCount || 0;
+      if (plantSummary.timestamp) latestTimestamp = plantSummary.timestamp;
+
+      for (const n of plantSummary.notifiche || []) {
+        allNotifs.push({
+          ...n,
+          id: `${plant.id}__${n.id}`,
+          stabilimentoId: plant.id,
+          stabilimentoNome: plant.nome,
+          numeroStabilimento: plant.numeroStabilimento
+        });
+      }
+    }
+
+    // Sort: CRITICO first, then ATTENZIONE, then NORMALE, then NON_APPLICABILE
+    const rank = (lvl: PlantNotification['livelloAllarme']) => {
+      if (lvl === 'CRITICO') return 0;
+      if (lvl === 'ATTENZIONE') return 1;
+      if (lvl === 'NORMALE') return 2;
+      return 3;
+    };
+    allNotifs.sort((a, b) => rank(a.livelloAllarme) - rank(b.livelloAllarme) || a.calcoloId - b.calcoloId);
+
+    return {
+      calcoliEseguiti,
+      totalCalcoliCap: totalCalcoliCap || targetPlants.length * 27,
+      anomalieTrovate,
+      criticiCount,
+      attenzioneCount,
+      nonApplicabiliCount,
+      timestamp: latestTimestamp || '—',
+      notifiche: allNotifs
+    };
+  }, [targetPlants, summariesByPlant, summary]);
+
+  const filteredNotifs = aggregated.notifiche.filter(n => {
     if (filterLevel === 'ALL') return true;
     if (filterLevel === 'ANOMALIES') return n.livelloAllarme === 'CRITICO' || n.livelloAllarme === 'ATTENZIONE';
     if (filterLevel === 'CRITICO') return n.livelloAllarme === 'CRITICO';
     if (filterLevel === 'ATTENZIONE') return n.livelloAllarme === 'ATTENZIONE';
     return true;
   });
+
+  const handleManualRefresh = () => {
+    if (hasMultiplePlants && plantScope === 'ALL_COMPANY') {
+      void scanCompanyPlants(companyPlants);
+    } else if (targetPlants[0] && targetPlants[0].id !== activeTenant.id) {
+      void scanCompanyPlants([targetPlants[0]]);
+    } else {
+      onRefreshScan();
+    }
+  };
+
+  const currentlyScanning = isScanning || isScanningAll;
+  const scopeLabel =
+    hasMultiplePlants && plantScope === 'ALL_COMPANY'
+      ? `${activeTenant.azienda || activeTenant.nome} — Tutti gli stabilimenti (${companyPlants.length})`
+      : targetPlants[0]?.nome || activeTenant.nome;
 
   return (
     <div className="flex-1 min-h-0 flex flex-col gap-2.5 sm:gap-3 py-1 overflow-y-auto md:overflow-hidden">
@@ -57,22 +241,34 @@ export const NotificationsView: React.FC<Props> = ({
               <Bell className="w-5 h-5 animate-bounce" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-base font-bold text-white font-mono flex items-center gap-1.5">
                   Centro Notifiche & Diagnostica Real-Time 27 Calcoli
                 </h2>
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-500/10 text-cyan-300 border border-cyan-500/30">
-                  {activeTenant.nome}
+                  {scopeLabel}
                 </span>
               </div>
               <p className="text-xs text-slate-400 font-sans mt-0.5">
-                Download automatico della telemetria dei nodi industriali ed elaborazione simultanea di tutti i 27 circuiti quantistici.
+                {hasMultiplePlants
+                  ? `Monitoraggio unificato dei ${companyPlants.length} stabilimenti di ${activeTenant.azienda} su tutti i 27 circuiti quantistici.`
+                  : 'Download automatico della telemetria dei nodi industriali ed elaborazione simultanea di tutti i 27 circuiti quantistici.'}
               </p>
             </div>
           </div>
 
-          {/* Right Status Badge */}
+          {/* Right Status & Refresh */}
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={currentlyScanning}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-cyan-600/30 border border-slate-700 hover:border-cyan-500/40 text-xs font-mono text-cyan-300 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              title="Aggiorna la scansione degli stabilimenti selezionati"
+            >
+              <RotateCw className={`w-3.5 h-3.5 ${currentlyScanning ? 'animate-spin' : ''}`} />
+              <span>Aggiorna</span>
+            </button>
             <div className="px-3 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/60 text-xs font-mono text-slate-300 flex items-center gap-2">
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               <span>Sync Nodi Live</span>
@@ -80,51 +276,119 @@ export const NotificationsView: React.FC<Props> = ({
           </div>
         </div>
 
-        {/* Metric Counter Ribbon */}
-        {summary && (
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-3 pt-3 border-t border-slate-800/80">
-            <div className="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-mono text-slate-400 uppercase block">Calcoli Eseguiti</span>
-                <span className="text-sm font-bold text-white font-mono">
-                  {summary.calcoliEseguiti} / 27
-                  {(summary.nonApplicabiliCount || 0) > 0 && (
-                    <span className="text-[10px] text-slate-400 font-normal ml-1.5">
-                      ({summary.nonApplicabiliCount} n/a)
+        {/* Multi-Plant Selector Bar (visible when company has > 1 plant) */}
+        {hasMultiplePlants && (
+          <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="text-slate-400 flex items-center gap-1.5 mr-1">
+              <Building2 className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Stabilimenti {activeTenant.azienda}:</span>
+            </span>
+
+            <button
+              type="button"
+              onClick={() => {
+                setPlantScope('ALL_COMPANY');
+                setSelectedNotif(null);
+              }}
+              className={`px-2.5 py-1 rounded-lg border font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                plantScope === 'ALL_COMPANY'
+                  ? 'bg-cyan-600/30 border-cyan-400 text-white shadow-sm'
+                  : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700'
+              }`}
+            >
+              <span>Tutti ({companyPlants.length})</span>
+            </button>
+
+            {companyPlants.map(plant => {
+              const pSum = summariesByPlant[plant.id];
+              const pAnom = pSum?.anomalieTrovate || 0;
+              const pCrit = pSum?.criticiCount || 0;
+              const isSelected = plantScope === plant.id;
+              const shortName = plant.nome.includes(' - ')
+                ? plant.nome.split(' - ').slice(1).join(' - ')
+                : plant.nome;
+              return (
+                <button
+                  key={plant.id}
+                  type="button"
+                  onClick={() => {
+                    setPlantScope(plant.id);
+                    setSelectedNotif(null);
+                    if (!summariesByPlant[plant.id]) {
+                      void scanCompanyPlants([plant]);
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg border transition-all cursor-pointer flex items-center gap-1.5 ${
+                    isSelected
+                      ? 'bg-cyan-600/30 border-cyan-400 text-white font-bold shadow-sm'
+                      : 'bg-slate-950/80 border-slate-800 text-slate-300 hover:border-slate-700'
+                  }`}
+                  title={plant.nome}
+                >
+                  <Factory className="w-3 h-3 text-slate-400 shrink-0" />
+                  <span className="truncate max-w-[180px]">{shortName}</span>
+                  {pSum && (
+                    <span
+                      className={`px-1.5 py-0.2 rounded text-[10px] font-bold ${
+                        pCrit > 0
+                          ? 'bg-rose-500/25 text-rose-300 border border-rose-500/40'
+                          : pAnom > 0
+                            ? 'bg-amber-500/25 text-amber-300 border border-amber-500/40'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                      }`}
+                    >
+                      {pAnom}
                     </span>
                   )}
-                </span>
-              </div>
-              <Cpu className="w-4 h-4 text-cyan-400" />
-            </div>
-
-            <div className="bg-rose-950/20 p-2.5 rounded-lg border border-rose-500/30 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-mono text-rose-300 uppercase block">Critici (Fuori Linea)</span>
-                <span className="text-sm font-bold text-rose-400 font-mono">{summary.criticiCount}</span>
-              </div>
-              <Flame className="w-4 h-4 text-rose-400" />
-            </div>
-
-            <div className="bg-amber-950/20 p-2.5 rounded-lg border border-amber-500/30 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-mono text-amber-300 uppercase block">Attenzione Linea</span>
-                <span className="text-sm font-bold text-amber-400 font-mono">{summary.attenzioneCount}</span>
-              </div>
-              <AlertTriangle className="w-4 h-4 text-amber-400" />
-            </div>
-
-            <div className="bg-emerald-950/20 p-2.5 rounded-lg border border-emerald-500/30 flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-mono text-emerald-300 uppercase block">Ultimo Download Nodi</span>
-                <span className="text-xs font-bold text-emerald-400 font-mono flex items-center gap-1">
-                  <Clock className="w-3 h-3" /> {summary.timestamp}
-                </span>
-              </div>
-              <Server className="w-4 h-4 text-emerald-400" />
-            </div>
+                </button>
+              );
+            })}
           </div>
         )}
+
+        {/* Metric Counter Ribbon */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mt-3 pt-3 border-t border-slate-800/80">
+          <div className="bg-slate-950/70 p-2.5 rounded-lg border border-slate-800 flex items-center justify-between">
+            <div>
+              <span className="text-[10px] font-mono text-slate-400 uppercase block">Calcoli Eseguiti</span>
+              <span className="text-sm font-bold text-white font-mono">
+                {aggregated.calcoliEseguiti} / {aggregated.totalCalcoliCap}
+                {aggregated.nonApplicabiliCount > 0 && (
+                  <span className="text-[10px] text-slate-400 font-normal ml-1.5">
+                    ({aggregated.nonApplicabiliCount} n/a)
+                  </span>
+                )}
+              </span>
+            </div>
+            <Cpu className="w-4 h-4 text-cyan-400" />
+          </div>
+
+          <div className="bg-rose-950/20 p-2.5 rounded-lg border border-rose-500/30 flex items-center justify-between">
+            <div>
+              <span className="text-[10px] font-mono text-rose-300 uppercase block">Critici (Fuori Linea)</span>
+              <span className="text-sm font-bold text-rose-400 font-mono">{aggregated.criticiCount}</span>
+            </div>
+            <Flame className="w-4 h-4 text-rose-400" />
+          </div>
+
+          <div className="bg-amber-950/20 p-2.5 rounded-lg border border-amber-500/30 flex items-center justify-between">
+            <div>
+              <span className="text-[10px] font-mono text-amber-300 uppercase block">Attenzione Linea</span>
+              <span className="text-sm font-bold text-amber-400 font-mono">{aggregated.attenzioneCount}</span>
+            </div>
+            <AlertTriangle className="w-4 h-4 text-amber-400" />
+          </div>
+
+          <div className="bg-emerald-950/20 p-2.5 rounded-lg border border-emerald-500/30 flex items-center justify-between">
+            <div>
+              <span className="text-[10px] font-mono text-emerald-300 uppercase block">Ultimo Download Nodi</span>
+              <span className="text-xs font-bold text-emerald-400 font-mono flex items-center gap-1">
+                <Clock className="w-3 h-3" /> {aggregated.timestamp}
+              </span>
+            </div>
+            <Server className="w-4 h-4 text-emerald-400" />
+          </div>
+        </div>
       </div>
 
       {/* Mobile Tab Switcher (<md screens) */}
@@ -172,6 +436,7 @@ export const NotificationsView: React.FC<Props> = ({
             </div>
             <div className="flex items-center gap-1">
               <button
+                type="button"
                 onClick={() => setFilterLevel('ANOMALIES')}
                 className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                   filterLevel === 'ANOMALIES'
@@ -179,9 +444,10 @@ export const NotificationsView: React.FC<Props> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Solo Anomalie ({summary?.anomalieTrovate || 0})
+                Solo Anomalie ({aggregated.anomalieTrovate})
               </button>
               <button
+                type="button"
                 onClick={() => setFilterLevel('CRITICO')}
                 className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                   filterLevel === 'CRITICO'
@@ -189,9 +455,10 @@ export const NotificationsView: React.FC<Props> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Critici ({summary?.criticiCount || 0})
+                Critici ({aggregated.criticiCount})
               </button>
               <button
+                type="button"
                 onClick={() => setFilterLevel('ALL')}
                 className={`px-2 py-0.5 rounded text-[11px] font-mono font-semibold transition-colors cursor-pointer ${
                   filterLevel === 'ALL'
@@ -199,18 +466,18 @@ export const NotificationsView: React.FC<Props> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Tutti (27)
+                Tutti ({aggregated.notifiche.length})
               </button>
             </div>
           </div>
 
           {/* List Feed */}
           <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
-            {isScanning ? (
+            {currentlyScanning && aggregated.notifiche.length === 0 ? (
               <div className="flex flex-col items-center justify-center h-48 text-slate-400 gap-3">
                 <RotateCw className="w-8 h-8 text-cyan-400 animate-spin" />
                 <div className="text-center font-mono">
-                  <p className="text-sm font-semibold text-white">Download telemetria gateway {activeTenant.endpoint}...</p>
+                  <p className="text-sm font-semibold text-white">Download telemetria gateway ({targetPlants.length} stabilimenti)...</p>
                   <p className="text-xs text-slate-400">Esecuzione dei 27 circuiti quantistici su NVIDIA CUDA-Q...</p>
                 </div>
               </div>
@@ -218,7 +485,7 @@ export const NotificationsView: React.FC<Props> = ({
               <div className="p-8 text-center text-slate-400 font-mono">
                 <CheckCircle2 className="w-10 h-10 text-emerald-400 mx-auto mb-2 opacity-80" />
                 <p className="text-sm font-semibold text-white">Nessuna anomalia riscontrata per questo filtro.</p>
-                <p className="text-xs text-slate-500 mt-1">Tutti i nodi telemetrici rientrano nei parametri operativi normali.</p>
+                <p className="text-xs text-slate-500 mt-1">Tutti i nodi telemetrici selezionati rientrano nei parametri operativi normali.</p>
               </div>
             ) : (
               filteredNotifs.map((notif) => {
@@ -226,6 +493,9 @@ export const NotificationsView: React.FC<Props> = ({
                 const isCritico = notif.livelloAllarme === 'CRITICO';
                 const isAttenzione = notif.livelloAllarme === 'ATTENZIONE';
                 const isNonApplicabile = notif.livelloAllarme === 'NON_APPLICABILE';
+                const shortPlantName = notif.stabilimentoNome.includes(' - ')
+                  ? notif.stabilimentoNome.split(' - ').slice(1).join(' - ')
+                  : notif.stabilimentoNome;
 
                 return (
                   <div
@@ -247,31 +517,36 @@ export const NotificationsView: React.FC<Props> = ({
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
                         {isCritico ? (
-                          <span className="p-1 rounded bg-rose-500/20 text-rose-400 border border-rose-500/40">
+                          <span className="p-1 rounded bg-rose-500/20 text-rose-400 border border-rose-500/40 shrink-0">
                             <Flame className="w-3.5 h-3.5" />
                           </span>
                         ) : isAttenzione ? (
-                          <span className="p-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                          <span className="p-1 rounded bg-amber-500/20 text-amber-400 border border-amber-500/40 shrink-0">
                             <AlertTriangle className="w-3.5 h-3.5" />
                           </span>
                         ) : isNonApplicabile ? (
-                          <span className="p-1 rounded bg-slate-800/70 text-slate-400 border border-slate-700">
+                          <span className="p-1 rounded bg-slate-800/70 text-slate-400 border border-slate-700 shrink-0">
                             <Info className="w-3.5 h-3.5" />
                           </span>
                         ) : (
-                          <span className="p-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40">
+                          <span className="p-1 rounded bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shrink-0">
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           </span>
                         )}
 
-                        <div>
-                          <div className="flex items-center gap-1.5">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {hasMultiplePlants && (
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/40">
+                                {shortPlantName}
+                              </span>
+                            )}
                             <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">
                               CALCOLO [{notif.calcoloId}]
                             </span>
-                            <span className="text-[10px] font-mono text-cyan-400 font-semibold">
+                            <span className="text-[10px] font-mono text-cyan-400 font-semibold truncate">
                               {notif.moduloTecnico} ➔ {notif.sottoFunzione}
                             </span>
                           </div>
@@ -337,8 +612,8 @@ export const NotificationsView: React.FC<Props> = ({
           {selectedNotif ? (
             <div className="flex-1 flex flex-col justify-between overflow-y-auto space-y-3">
               <div>
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
                       selectedNotif.livelloAllarme === 'CRITICO'
                         ? 'bg-rose-500/20 text-rose-300 border-rose-500/40'
@@ -357,6 +632,27 @@ export const NotificationsView: React.FC<Props> = ({
                   <span className="text-[10px] font-mono text-slate-500">
                     {selectedNotif.timestamp}
                   </span>
+                </div>
+
+                {/* Plant origin badge + quick switch */}
+                <div className="mt-2.5 p-2.5 rounded-lg bg-indigo-950/30 border border-indigo-500/30 flex items-center justify-between gap-2 text-xs font-mono">
+                  <span className="flex items-center gap-1.5 text-indigo-200 min-w-0">
+                    <Factory className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
+                    <span className="truncate font-bold">{selectedNotif.stabilimentoNome}</span>
+                  </span>
+                  {onSelectTenant && selectedNotif.stabilimentoId !== activeTenant.id && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = companyPlants.find(p => p.id === selectedNotif.stabilimentoId);
+                        if (target) onSelectTenant(target);
+                      }}
+                      className="px-2 py-1 rounded bg-indigo-600/40 hover:bg-indigo-600/60 text-white border border-indigo-400/40 text-[10px] font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      <span>Apri stabilimento</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
 
                 <div className="mt-3">
@@ -400,7 +696,7 @@ export const NotificationsView: React.FC<Props> = ({
               <Info className="w-10 h-10 text-slate-600 mb-2" />
               <p className="text-xs font-semibold text-slate-400">Seleziona una notifica dall'elenco a sinistra</p>
               <p className="text-[11px] text-slate-500 mt-1">
-                Visualizzerai la causa scatenante dell'anomalia, i valori telemetrici esatti e la direttiva automatica per i PLC.
+                Visualizzerai la causa scatenante dell'anomalia, lo stabilimento interessato, i valori telemetrici e la direttiva automatica per i PLC.
               </p>
             </div>
           )}

@@ -224,6 +224,7 @@ export function buildPythonDaemonSource(params: DaemonBundleParams): string {
     decimalSeparator: p.decimalSeparator,
     fileFormat: p.fileFormat,
     signatureColumns: p.signatureColumns,
+    alarmSignatureColumns: p.alarmSignatureColumns || [],
     nativeAliases: p.nativeAliases,
   }));
 
@@ -362,33 +363,42 @@ NETWORK_SHARE_DIR = os.environ.get("NETWORK_SHARE_DIR") or (
     else "/mnt/server-stabilimento/e80_export"
 )
 
-MANIFEST_CACHE = {"machines": [], "by_instance": {}, "by_enc": {}, "by_name": {}}
+MANIFEST_CACHE = {"machines": [], "by_instance": {}, "by_enc": {}, "by_name": {}, "by_plc": {}, "routing_rules": []}
 
 def index_manifest(manifest_obj: dict):
     global MANIFEST_CACHE
     machines = manifest_obj.get("machines") if isinstance(manifest_obj, dict) else []
     if not isinstance(machines, list):
         machines = []
+    routing_rules = manifest_obj.get("sourceRoutingRules") if isinstance(manifest_obj, dict) else []
+    if not isinstance(routing_rules, list):
+        routing_rules = []
     by_inst = {}
     by_enc = {}
     by_name = {}
+    by_plc = {}
     for m in machines:
         if not isinstance(m, dict):
             continue
         inst = str(m.get("machineInstanceId") or "").strip().lower()
         enc = str(m.get("encyclopediaId") or "").strip().lower()
         name = str(m.get("nome") or "").strip().lower()
+        plc = str(m.get("plcTag") or "").strip().lower()
         if inst:
             by_inst[inst] = m
         if enc and enc not in by_enc:
             by_enc[enc] = m
         if name:
             by_name[name] = m
+        if plc and plc not in by_plc:
+            by_plc[plc] = m
     MANIFEST_CACHE = {
         "machines": machines,
         "by_instance": by_inst,
         "by_enc": by_enc,
         "by_name": by_name,
+        "by_plc": by_plc,
+        "routing_rules": [r for r in routing_rules if isinstance(r, dict)],
     }
 
 def load_local_manifest():
@@ -482,7 +492,7 @@ def sign_and_prepare_headers(raw_body: str, packet_type: str):
 def sync_remote_policy():
     global POLICY_CONFIG, SUMMARY_INTERVAL_MIN, ANTI_NOISE_READINGS
     try:
-        res = requests.get(CONFIG_ENDPOINT, headers={"X-Industrial-Gateway-Key": GATEWAY_KEY}, timeout=6)
+        res = requests.get(f"{CONFIG_ENDPOINT}?plantId={PLANT_ID}", headers={"X-Industrial-Gateway-Key": GATEWAY_KEY}, timeout=6)
         if res.status_code == 200:
             data = res.json()
             cfg = data.get("config") if isinstance(data, dict) else None
@@ -490,13 +500,20 @@ def sync_remote_policy():
                 POLICY_CONFIG = cfg
                 SUMMARY_INTERVAL_MIN = max(MIN_SUMMARY_MINUTES, int(cfg.get("normalSummaryIntervalMinutes", SUMMARY_INTERVAL_MIN)))
                 ANTI_NOISE_READINGS = max(1, int(cfg.get("antiNoiseConsecutiveReadings", ANTI_NOISE_READINGS)))
+            if isinstance(data, dict) and (data.get("handshakeKnown") is False or data.get("needsHeartbeat") is True):
+                invia_handshake()
     except Exception:
         pass
     try:
         mres = requests.get(MANIFEST_ENDPOINT, headers={"X-Industrial-Gateway-Key": GATEWAY_KEY}, timeout=6)
         if mres.status_code == 200:
             mdata = mres.json()
-            manifest_obj = mdata.get("manifest") if isinstance(mdata, dict) else None
+            manifest_obj = None
+            if isinstance(mdata, dict):
+                if isinstance(mdata.get("manifest"), dict):
+                    manifest_obj = mdata.get("manifest")
+                elif isinstance(mdata.get("machines"), list):
+                    manifest_obj = mdata
             if isinstance(manifest_obj, dict) and isinstance(manifest_obj.get("machines"), list):
                 index_manifest(manifest_obj)
                 with open(os.path.join(SPOOL_DIR, "plant_machines_manifest.json"), "w", encoding="utf-8") as fm:
@@ -536,7 +553,14 @@ def invia_handshake():
         res = requests.post(HANDSHAKE_ENDPOINT, data=raw_body.encode("utf-8"), headers=headers, timeout=10)
         t_str = time.strftime("%H:%M:%S")
         if res.status_code == 200:
-            print(f"[{t_str}] [HANDSHAKE OK] PC '{REAL_HOST}' (MAC: {REAL_MAC}) certificato al cloud JOKER 80.")
+            try:
+                j = res.json()
+                if isinstance(j, dict) and j.get("success") is True:
+                    print(f"[{t_str}] [HANDSHAKE OK] PC '{REAL_HOST}' (MAC: {REAL_MAC}) certificato al cloud JOKER 80.")
+                    return
+            except Exception:
+                pass
+            print(f"[{t_str}] [HANDSHAKE ANOMALO] Risposta 200 non JSON valida dal server.")
         else:
             print(f"[{t_str}] [HANDSHAKE HTTP {res.status_code}] {res.text[:100]}")
     except Exception as e:
@@ -558,7 +582,7 @@ TEMPERATURE_KEYS = {
     "temperaturaInverterC", "temperatura_inverter_c", "temperaturaBatterieC",
     "temperatura_batterie_c", "tempTestinaTermicaC", "temp_testina_termica_c",
     "temp_giunti_c", "temperatura_motore_c", "temperatura_processo_c",
-    "temperatura_fluido_c", "temperatura_media_c", "temp_stazione_c"
+    "temperatura_fluido_c", "temperatura_media_c", "temp_stazione_c", "temperatura_c"
 }
 POWER_KEYS = {
     "potenzaKw", "potenza_erogata_totale_kw", "correnteInverterA",
@@ -604,7 +628,9 @@ def _detect_oem_preset(header_cols: list, manifest_entry: dict = None):
     best_preset = None
     best_score = 0
     for p in OEM_CSV_PRESETS:
-        score = sum(1 for sig in (p.get("signatureColumns") or []) if sig.lower() in norm_cols)
+        kpi_score = sum(1 for sig in (p.get("signatureColumns") or []) if sig.lower() in norm_cols)
+        alarm_score = sum(1 for sig in (p.get("alarmSignatureColumns") or []) if sig.lower() in norm_cols)
+        score = max(kpi_score, alarm_score)
         if score >= 2 and score > best_score:
             best_score = score
             best_preset = p
@@ -615,6 +641,65 @@ def _detect_oem_preset(header_cols: list, manifest_entry: dict = None):
         for p in OEM_CSV_PRESETS:
             if p.get("id") == pid:
                 return p
+    return None
+
+def _match_manifest_from_path_hint(rel_path: str):
+    if not rel_path:
+        return None
+    norm_rel = rel_path.replace("\\\\", "/").strip("/")
+    norm_rel_lc = norm_rel.lower()
+    parts = [pt.strip() for pt in norm_rel.split("/") if pt.strip()]
+    folder_candidates = [pt.lower() for pt in parts[:-1]]
+    fname_lc = parts[-1].lower() if parts else ""
+    fname_stem = os.path.splitext(parts[-1])[0].lower() if parts else ""
+    tokens = [tok for tok in re.split(r"__|[_\\s\\.]+", fname_stem) if tok]
+
+    # 0. Explicit saved sourceRoutingRules from cloud UI (highest priority!)
+    for rule in MANIFEST_CACHE.get("routing_rules", []):
+        pat = str(rule.get("pattern") or "").strip().replace("\\\\", "/").lower()
+        target_id = str(rule.get("machineInstanceId") or "").strip()
+        if not pat or not target_id:
+            continue
+        pat_clean = pat.strip("/")
+        is_match = False
+        if pat.endswith("/") and (norm_rel_lc.startswith(pat_clean + "/") or pat_clean in folder_candidates):
+            is_match = True
+        elif pat_clean == norm_rel_lc or pat_clean == fname_lc or pat_clean == fname_stem:
+            is_match = True
+        elif pat_clean in folder_candidates:
+            is_match = True
+        elif len(pat_clean) >= 3 and (norm_rel_lc.startswith(pat_clean) or fname_lc.startswith(pat_clean) or pat_clean in norm_rel_lc):
+            is_match = True
+        if is_match:
+            hit = MANIFEST_CACHE.get("by_instance", {}).get(target_id.lower())
+            if hit:
+                return hit
+            return {
+                "machineInstanceId": target_id,
+                "nome": rule.get("machineName") or target_id,
+                "encyclopediaId": rule.get("encyclopediaId"),
+                "tipo": "ALTRO",
+            }
+
+    # 1. Exact subfolder match (es. spool/UR10E-PAL-02/export.csv)
+    for cand in folder_candidates:
+        for idx_map in ("by_instance", "by_plc", "by_enc", "by_name"):
+            hit = MANIFEST_CACHE.get(idx_map, {}).get(cand)
+            if hit:
+                return hit
+    # 2. Exact token / prefix match in filename (es. UR10E-PAL-02__rtde.csv)
+    for m in MANIFEST_CACHE.get("machines", []):
+        if not isinstance(m, dict):
+            continue
+        inst = str(m.get("machineInstanceId") or "").strip().lower()
+        plc = str(m.get("plcTag") or "").strip().lower()
+        enc = str(m.get("encyclopediaId") or "").strip().lower()
+        if inst and (inst in fname_stem or inst in tokens):
+            return m
+        if plc and (plc in fname_stem or plc in tokens):
+            return m
+        if enc and enc in fname_stem:
+            return m
     return None
 
 def _resolve_template_for_csv(header_cols: list, rows: list, manifest_entry: dict = None, fname: str = "", oem_preset: dict = None):
@@ -660,13 +745,14 @@ def _resolve_template_for_csv(header_cols: list, rows: list, manifest_entry: dic
             best_code = tpl["code"]
     return best_code
 
-def parse_csv_telemetry_file(csv_text: str, fname: str):
+def parse_csv_telemetry_file(csv_text: str, fname: str, rel_path: str = ""):
+    csv_text = (csv_text or "").lstrip("\\ufeff")
     lines = [ln for ln in csv_text.splitlines() if ln.strip()]
     if len(lines) < 2:
         return None
-    header_probe = lines[0]
+    header_probe = lines[0].lstrip("\\ufeff")
     sep = ";" if ";" in header_probe else ","
-    probe_headers = [h.strip().strip('"') for h in header_probe.split(sep)]
+    probe_headers = [h.strip().strip('"').lstrip("\\ufeff") for h in header_probe.split(sep)]
     header_oem_preset = _detect_oem_preset(probe_headers)
     if header_oem_preset and header_oem_preset.get("delimiter") in (";", ","):
         candidate_sep = header_oem_preset["delimiter"]
@@ -674,7 +760,7 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
             sep = candidate_sep
 
     reader = csv.DictReader(io.StringIO("\\n".join(lines)), delimiter=sep)
-    headers = [h.strip() for h in (reader.fieldnames or []) if h]
+    headers = [h.strip().lstrip("\\ufeff") for h in (reader.fieldnames or []) if h]
     header_lower_map = {h.lower().strip().replace("-", "_").replace(" ", "_"): h for h in headers}
     rows = []
     for row in reader:
@@ -684,6 +770,8 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
     if not rows:
         return None
 
+    path_manifest_entry = _match_manifest_from_path_hint(rel_path or fname)
+
     # Rilevamento formato verticale nativo (Siemens WinCC VarName/VarValue, Rockwell FTView TagIndex/Val)
     param_col = next((header_lower_map[k] for k in ("varname", "tagindex", "parametro", "tag", "chiave", "variabile") if k in header_lower_map), None)
     val_col = next((header_lower_map[k] for k in ("varvalue", "val", "valore", "value", "lettura", "misura") if k in header_lower_map), None)
@@ -692,6 +780,13 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
     extracted_by_machine = {}
     flat_sensors = {}
     primary_meta = {}
+
+    GENERIC_KEY_FALLBACKS = {
+        "temperatura_c": "temperatura_inverter_c",
+        "temp_c": "temperatura_inverter_c",
+        "vibrazione_g": "vibrazione_cuscinetti_g",
+        "vibrazioni_g": "vibrazione_cuscinetti_g",
+    }
 
     for row in rows:
         def _pick(*keys):
@@ -704,15 +799,19 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
         inst_id = _pick("machine_instance_id", "serialnumber", "robotid", "controllername", "machineid", "cameraid", "tag_strumento", "macchina_o_nodo", "macchina")
         enc_id = _pick("encyclopedia_id")
         op_state = _pick("operational_state", "stato_operativo", "packmlstate", "opstate", "robot_mode") or "IN_MARCIA"
-        alarm_code = _pick("alarm_code", "evento_o_allarme", "alarmcode", "msgnr", "errortype", "eventcode") or "OK"
+        alarm_code = _pick("alarm_code", "evento_o_allarme", "alarmcode", "msgnr", "errortype", "eventcode", "faultcode") or "OK"
 
         m_entry = None
         if inst_id and inst_id.lower() in MANIFEST_CACHE["by_instance"]:
             m_entry = MANIFEST_CACHE["by_instance"][inst_id.lower()]
+        elif inst_id and inst_id.lower() in MANIFEST_CACHE.get("by_plc", {}):
+            m_entry = MANIFEST_CACHE["by_plc"][inst_id.lower()]
         elif enc_id and enc_id.lower() in MANIFEST_CACHE["by_enc"]:
             m_entry = MANIFEST_CACHE["by_enc"][enc_id.lower()]
         elif inst_id and inst_id.lower() in MANIFEST_CACHE["by_name"]:
             m_entry = MANIFEST_CACHE["by_name"][inst_id.lower()]
+        elif path_manifest_entry:
+            m_entry = path_manifest_entry
 
         oem_preset = header_oem_preset or _detect_oem_preset(headers, m_entry)
         dec_sep = (oem_preset or {}).get("decimalSeparator") or "."
@@ -732,6 +831,7 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
             "oemPresetId": oem_preset.get("id") if oem_preset else None,
             "operationalState": op_state,
             "alarmCode": alarm_code,
+            "sourceFile": rel_path or fname,
             "metrics": {},
         })
         bucket["operationalState"] = op_state
@@ -746,7 +846,7 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
             v_raw = (row.get(val_col) or "").strip()
             if p_key and v_raw != "":
                 p_lc = p_key.lower().replace("-", "_").replace(" ", "_")
-                mapped = oem_aliases.get(p_lc) or proj.get(p_lc)
+                mapped = oem_aliases.get(p_lc) or proj.get(p_lc) or GENERIC_KEY_FALLBACKS.get(p_lc)
                 num_val = _parse_float_safe(v_raw, dec_sep)
                 val_to_store = num_val if num_val is not None else v_raw
                 bucket["metrics"][p_lc] = val_to_store
@@ -760,7 +860,7 @@ def parse_csv_telemetry_file(csv_text: str, fname: str):
                 lc = col_name.lower().strip().replace("-", "_").replace(" ", "_")
                 if lc in UNIVERSAL_HEADER_KEYS or raw_val == "":
                     continue
-                mapped = oem_aliases.get(lc) or proj.get(lc)
+                mapped = oem_aliases.get(lc) or proj.get(lc) or GENERIC_KEY_FALLBACKS.get(lc)
                 if mapped in ("parametro", "valore", "timestamp_iso", "machine_instance_id", "operational_state", "alarm_code", "alarm_description"):
                     mapped = None
                 num_val = _parse_float_safe(raw_val, dec_sep)
@@ -822,34 +922,63 @@ def read_local_machine_snapshot(ciclo_num: int):
         if not os.path.exists(dir_path):
             continue
         try:
-            for fname in os.listdir(dir_path):
-                if fname.lower().endswith(".csv") and not fname.lower().startswith("esempio_"):
-                    fpath = os.path.join(dir_path, fname)
-                    if os.path.isfile(fpath):
-                        csv_found.append((os.path.getmtime(fpath), fname, fpath, dir_path))
+            for root_dir, _subdirs, files in os.walk(dir_path):
+                for fname in files:
+                    if fname.lower().endswith(".csv") and not fname.lower().startswith("esempio_"):
+                        fpath = os.path.join(root_dir, fname)
+                        if os.path.isfile(fpath):
+                            rel_p = os.path.relpath(fpath, dir_path)
+                            csv_found.append((os.path.getmtime(fpath), fname, fpath, dir_path, rel_p))
         except Exception:
             pass
 
     parsed_csv_bundle = None
     if csv_found:
         csv_found.sort(key=lambda x: x[0])
-        for mtime, fname, fpath, dir_path in csv_found[-4:]:
-            file_signatures.append(f"{fname}:{int(mtime)}")
+        merged_by_machine = {}
+        merged_flat_sensors = {}
+        merged_primary_meta = None
+        for mtime, fname, fpath, dir_path, rel_p in csv_found[-50:]:
+            file_signatures.append(f"{rel_p}:{int(mtime)}")
             try:
-                with open(fpath, "r", encoding="utf-8", errors="replace") as f_csv:
+                with open(fpath, "r", encoding="utf-8-sig", errors="replace") as f_csv:
                     csv_text = f_csv.read(524288)
                     if csv_text.strip():
-                        parsed_csv = parse_csv_telemetry_file(csv_text, fname)
+                        parsed_csv = parse_csv_telemetry_file(csv_text, fname, rel_p)
                         if parsed_csv:
-                            parsed_csv_bundle = parsed_csv
+                            for m_key, m_bucket in (parsed_csv.get("extracted_by_machine") or {}).items():
+                                existing = merged_by_machine.get(m_key)
+                                if existing:
+                                    existing_metrics = existing.get("metrics") or {}
+                                    existing_metrics.update(m_bucket.get("metrics") or {})
+                                    existing.update({k: v for k, v in m_bucket.items() if k != "metrics" and v is not None})
+                                    existing["metrics"] = existing_metrics
+                                else:
+                                    merged_by_machine[m_key] = dict(m_bucket, metrics=dict(m_bucket.get("metrics") or {}))
+                            merged_flat_sensors.update(parsed_csv.get("flat_sensors") or {})
+                            pm_cand = parsed_csv.get("primary_meta") or {}
+                            if pm_cand and (not merged_primary_meta or pm_cand.get("macchinario_id") != "PLANT_GLOBAL"):
+                                merged_primary_meta = pm_cand
                         if LAST_CSV_MTIMES.get(fpath) != mtime:
-                            csv_files_payload.append({"filename": fname, "mtime": mtime, "content": csv_text})
+                            csv_files_payload.append({
+                                "filename": fname,
+                                "name": fname,
+                                "relativePath": rel_p,
+                                "mtime": mtime,
+                                "content": csv_text,
+                            })
                             LAST_CSV_MTIMES[fpath] = mtime
             except Exception:
                 pass
+        if merged_primary_meta or merged_by_machine or merged_flat_sensors:
+            parsed_csv_bundle = {
+                "primary_meta": merged_primary_meta or {},
+                "extracted_by_machine": merged_by_machine,
+                "flat_sensors": merged_flat_sensors,
+            }
         if not custom_data:
             newest = csv_found[-1]
-            fonte_dati = f"CSV {newest[1]} [{newest[3]}]"
+            fonte_dati = f"CSV {len(csv_found)} file (ultimo: {newest[4]}) [{newest[3]}]"
 
     use_sim_defaults = (custom_data is None) and (len(csv_found) == 0)
     macchinario_id = "bema-silkworm-01"
@@ -1356,7 +1485,7 @@ export function buildWindowsBatContent(params: DaemonBundleParams): string {
   const antiNoise = Math.max(1, Math.floor(policy.antiNoiseConsecutiveReadings || 2));
   const py = buildPythonDaemonSource(params);
   const b64 = encodeBase64Utf8(py);
-  const b64Lines = (b64.match(/.{1,64}/g) || [b64]).map(l => `echo ${l}`).join('\r\n');
+  const b64Lines = (b64.match(/.{1,64}/g) || [b64]).join('\r\n');
 
   const raw = `@echo off
 setlocal
@@ -1365,7 +1494,8 @@ if not "%~1"=="--no-relaunch" (
     cmd.exe /k ""%~f0" --no-relaunch %*"
     exit /b
 )
-shift
+set "SELF_BAT=%~f0"
+shift /1
 
 title JOKER 80 Industrial Gateway Telemetry Daemon
 color 0A
@@ -1381,7 +1511,7 @@ cd /d "C:\\JOKER80"
 
 echo ==============================================================================
 echo JOKER 80 - SM.I.LE80 Industrial Telemetry Daemon (Windows IPC)
-echo Controllo locale fisso: 5s | Invio selettivo anomalie | Riepilogo ${summaryMinutes}m
+echo Controllo locale fisso: 5s - Invio selettivo anomalie - Riepilogo ${summaryMinutes}m
 echo Cartella di lavoro: %CD%
 echo ==============================================================================
 echo.
@@ -1427,17 +1557,15 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo [3/3] Scrittura script smile80_daemon.py...
-(
-echo -----BEGIN CERTIFICATE-----
-${b64Lines}
-echo -----END CERTIFICATE-----
-) > smile80_daemon.b64
-certutil -decode smile80_daemon.b64 smile80_daemon.py >nul 2>nul
-del /f /q smile80_daemon.b64 >nul 2>nul
-
-if not exist "smile80_daemon.py" (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command "[System.IO.File]::WriteAllBytes('smile80_daemon.py', [System.Convert]::FromBase64String('${b64}'))" >nul 2>nul
-)
+if exist "C:\\JOKER80\\smile80_daemon.py" del /f /q "C:\\JOKER80\\smile80_daemon.py" >nul 2>nul
+if exist "C:\\JOKER80\\smile80_daemon.b64" del /f /q "C:\\JOKER80\\smile80_daemon.b64" >nul 2>nul
+certutil -f -decode "%SELF_BAT%" "C:\\JOKER80\\smile80_daemon.py" >nul 2>nul
+if exist "C:\\JOKER80\\smile80_daemon.py" goto LOOP_RUN
+powershell -NoProfile -ExecutionPolicy Bypass -Command "$t=[IO.File]::ReadAllText($env:SELF_BAT); $s=$t.IndexOf('-----BEGIN '+'CERTIFICATE-----'); $e=$t.IndexOf('-----END '+'CERTIFICATE-----'); if($s -ge 0 -and $e -gt $s){$m=$t.Substring($s+27,$e-$s-27) -replace '\\s',''; [IO.File]::WriteAllBytes('C:\\JOKER80\\smile80_daemon.py',[Convert]::FromBase64String($m))}" >nul 2>nul
+if exist "C:\\JOKER80\\smile80_daemon.py" goto LOOP_RUN
+echo [ERRORE] Impossibile estrarre smile80_daemon.py dal file .bat.
+pause
+exit /b 1
 
 :LOOP_RUN
 echo.
@@ -1447,6 +1575,12 @@ echo.
 echo Premi un tasto per riavviare o chiudi la finestra.
 pause
 goto LOOP_RUN
+
+exit /b 0
+
+-----BEGIN CERTIFICATE-----
+${b64Lines}
+-----END CERTIFICATE-----
 `;
 
   return raw.replace(/\r?\n/g, '\r\n');
