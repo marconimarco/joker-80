@@ -14,13 +14,23 @@ import {
   Clock,
   Building2,
   Factory,
-  ExternalLink
+  ExternalLink,
+  Wrench,
+  ShieldAlert,
+  FileSpreadsheet,
+  Activity
 } from 'lucide-react';
 import {
   PlantNotification,
   AutoScanSummary,
   PlantTelemetryScanner
 } from '../services/plantTelemetryScanner';
+import {
+  clearResolvedMachineAlerts,
+  getMachineAlerts,
+  MachineAlertEvent,
+  updateMachineAlertStatus
+} from '../services/machineAlertStore';
 import { FactoryTenant, QuantumCalculationMeta } from '../types/quantum';
 
 interface Props {
@@ -62,9 +72,20 @@ export const NotificationsView: React.FC<Props> = ({
   const [plantScope, setPlantScope] = useState<'ALL_COMPANY' | string>(() =>
     hasMultiplePlants ? 'ALL_COMPANY' : activeTenant.id
   );
+  const [activeNotifTab, setActiveNotifTab] = useState<'machines' | 'calculations'>('machines');
+  const [machineFilterMode, setMachineFilterMode] = useState<'ATTIVI' | 'CRITICI_PLC' | 'TUTTI'>('ATTIVI');
+  const [selectedMachineFilter, setSelectedMachineFilter] = useState<string>('ALL');
+  const [machineAlertsVersion, setMachineAlertsVersion] = useState(0);
+
   const [filterLevel, setFilterLevel] = useState<'ALL' | 'ANOMALIES' | 'CRITICO' | 'ATTENZIONE'>('ANOMALIES');
   const [selectedNotif, setSelectedNotif] = useState<ScopedNotification | null>(null);
   const [mobileTab, setMobileTab] = useState<'list' | 'detail'>('list');
+
+  useEffect(() => {
+    const onUpdated = () => setMachineAlertsVersion(v => v + 1);
+    window.addEventListener('machine-alerts-updated', onUpdated);
+    return () => window.removeEventListener('machine-alerts-updated', onUpdated);
+  }, []);
 
   const [summariesByPlant, setSummariesByPlant] = useState<Record<string, AutoScanSummary>>(() => {
     const init: Record<string, AutoScanSummary> = {};
@@ -214,6 +235,81 @@ export const NotificationsView: React.FC<Props> = ({
     if (filterLevel === 'ATTENZIONE') return n.livelloAllarme === 'ATTENZIONE';
     return true;
   });
+
+  // Scoped per-machine alerts (Tab 1)
+  const scopedMachineAlerts = useMemo(() => {
+    const list: Array<MachineAlertEvent & { stabilimentoId: string; stabilimentoNome: string }> = [];
+    for (const plant of targetPlants) {
+      const items = getMachineAlerts(plant.id);
+      for (const item of items) {
+        list.push({
+          ...item,
+          stabilimentoId: plant.id,
+          stabilimentoNome: plant.nome,
+        });
+      }
+    }
+    const statusWeight = (s: MachineAlertEvent['stato_gestione']) =>
+      s === 'ATTIVO' ? 3 : s === 'PRESO_IN_CARICO' ? 2 : 1;
+    const sevWeight = (s: MachineAlertEvent['severity']) => (s === 'CRITICAL' ? 2 : 1);
+    list.sort((a, b) => {
+      const sw = statusWeight(b.stato_gestione) - statusWeight(a.stato_gestione);
+      if (sw !== 0) return sw;
+      const sv = sevWeight(b.severity) - sevWeight(a.severity);
+      if (sv !== 0) return sv;
+      return (Date.parse(b.ultimo_rilevamento_iso || b.timestampIso) || 0) - (Date.parse(a.ultimo_rilevamento_iso || a.timestampIso) || 0);
+    });
+    return list;
+  }, [targetPlants, machineAlertsVersion]);
+
+  const activeMachineAlertsCount = useMemo(
+    () => scopedMachineAlerts.filter(a => a.stato_gestione !== 'RISOLTO').length,
+    [scopedMachineAlerts]
+  );
+  const criticalMachineAlertsCount = useMemo(
+    () => scopedMachineAlerts.filter(a => a.stato_gestione !== 'RISOLTO' && a.severity === 'CRITICAL').length,
+    [scopedMachineAlerts]
+  );
+
+  const availableMachineOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const a of scopedMachineAlerts) {
+      map.set(a.machine_instance_id, a.machine_name || a.machine_instance_id);
+    }
+    return Array.from(map.entries());
+  }, [scopedMachineAlerts]);
+
+  const filteredMachineAlerts = useMemo(() => {
+    return scopedMachineAlerts.filter(a => {
+      if (selectedMachineFilter !== 'ALL' && a.machine_instance_id !== selectedMachineFilter) {
+        return false;
+      }
+      if (machineFilterMode === 'ATTIVI') {
+        return a.stato_gestione !== 'RISOLTO';
+      }
+      if (machineFilterMode === 'CRITICI_PLC') {
+        return a.stato_gestione !== 'RISOLTO' && a.severity === 'CRITICAL';
+      }
+      return true;
+    });
+  }, [scopedMachineAlerts, selectedMachineFilter, machineFilterMode]);
+
+  const handleUpdateAlertStatus = (
+    plantId: string,
+    alertId: string,
+    newStatus: MachineAlertEvent['stato_gestione']
+  ) => {
+    updateMachineAlertStatus(plantId, alertId, newStatus);
+    setMachineAlertsVersion(v => v + 1);
+    onRefreshScan();
+  };
+
+  const handleClearResolved = () => {
+    for (const plant of targetPlants) {
+      clearResolvedMachineAlerts(plant.id);
+    }
+    setMachineAlertsVersion(v => v + 1);
+  };
 
   const handleManualRefresh = () => {
     if (hasMultiplePlants && plantScope === 'ALL_COMPANY') {
@@ -389,10 +485,260 @@ export const NotificationsView: React.FC<Props> = ({
             <Server className="w-4 h-4 text-emerald-400" />
           </div>
         </div>
+
+        {/* Two-level Notification Center Tabs */}
+        <div className="mt-3 pt-3 border-t border-slate-800/80 flex flex-wrap items-center gap-2 font-mono text-xs">
+          <button
+            type="button"
+            onClick={() => setActiveNotifTab('machines')}
+            className={`px-3.5 py-2 rounded-lg border font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              activeNotifTab === 'machines'
+                ? 'bg-rose-600/25 border-rose-400/70 text-rose-100 shadow-sm'
+                : 'bg-slate-950/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <ShieldAlert className="w-4 h-4 text-rose-400" />
+            <span>Allarmi Macchine & PLC (Singolo Nodo)</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                activeMachineAlertsCount > 0
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {activeMachineAlertsCount}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveNotifTab('calculations')}
+            className={`px-3.5 py-2 rounded-lg border font-bold transition-all cursor-pointer flex items-center gap-2 ${
+              activeNotifTab === 'calculations'
+                ? 'bg-amber-500/20 border-amber-400/70 text-amber-100 shadow-sm'
+                : 'bg-slate-950/80 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+            }`}
+          >
+            <Cpu className="w-4 h-4 text-amber-400" />
+            <span>Allerte Moduli Quantistici (#1–#27)</span>
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                aggregated.anomalieTrovate > 0
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-800 text-slate-400'
+              }`}
+            >
+              {aggregated.anomalieTrovate}
+            </span>
+          </button>
+        </div>
       </div>
 
-      {/* Mobile Tab Switcher (<md screens) */}
-      <div className="md:hidden flex items-center gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono shrink-0">
+      {activeNotifTab === 'machines' ? (
+        <div className="flex-1 min-h-0 flex flex-col bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden shadow-lg">
+          {/* Machine Alerts Filter Bar */}
+          <div className="p-3 border-b border-slate-800 bg-slate-950/70 flex flex-wrap items-center justify-between gap-2.5 text-xs font-mono shrink-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Filter className="w-3.5 h-3.5 text-slate-400 mr-1" />
+              {[
+                { key: 'ATTIVI' as const, label: `Attivi (${activeMachineAlertsCount})` },
+                { key: 'CRITICI_PLC' as const, label: `Critici PLC (${criticalMachineAlertsCount})` },
+                { key: 'TUTTI' as const, label: `Tutti (${scopedMachineAlerts.length})` },
+              ].map(btn => (
+                <button
+                  key={btn.key}
+                  type="button"
+                  onClick={() => setMachineFilterMode(btn.key)}
+                  className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer transition-all ${
+                    machineFilterMode === btn.key
+                      ? btn.key === 'CRITICI_PLC'
+                        ? 'bg-rose-600/30 border-rose-400 text-rose-100'
+                        : 'bg-cyan-600/30 border-cyan-400 text-cyan-100'
+                      : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={selectedMachineFilter}
+                onChange={e => setSelectedMachineFilter(e.target.value)}
+                className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-xs font-mono focus:outline-none focus:border-cyan-400"
+              >
+                <option value="ALL">Tutte le macchine</option>
+                {availableMachineOptions.map(([id, name]) => (
+                  <option key={id} value={id}>
+                    {id} — {name.slice(0, 32)}
+                  </option>
+                ))}
+              </select>
+
+              {scopedMachineAlerts.some(a => a.stato_gestione === 'RISOLTO') && (
+                <button
+                  type="button"
+                  onClick={handleClearResolved}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-[11px] font-bold cursor-pointer"
+                >
+                  Pulisci risolti
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Machine Alerts List */}
+          <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
+            {filteredMachineAlerts.length === 0 ? (
+              <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center p-6 font-mono text-slate-400">
+                <CheckCircle2 className="w-10 h-10 text-emerald-500/70 mb-2" />
+                <p className="text-sm font-bold text-slate-200">
+                  Nessun allarme macchina attivo in questo filtro
+                </p>
+                <p className="text-xs text-slate-500 mt-1 max-w-md">
+                  Gli allarmi da demone locale 5s/20m e da caricamento manuale CSV (stati PLC FAULT/ERROR, codici allarme o parametri fuori soglia) appariranno qui automaticamente.
+                </p>
+              </div>
+            ) : (
+              filteredMachineAlerts.map(alert => {
+                const isCrit = alert.severity === 'CRITICAL';
+                const isResolved = alert.stato_gestione === 'RISOLTO';
+                const isAck = alert.stato_gestione === 'PRESO_IN_CARICO';
+                return (
+                  <div
+                    key={`${alert.stabilimentoId}_${alert.id}`}
+                    className={`rounded-xl border p-3.5 transition-all ${
+                      isResolved
+                        ? 'bg-slate-950/50 border-slate-800/80 opacity-65'
+                        : isCrit
+                          ? 'bg-rose-950/20 border-rose-500/40'
+                          : 'bg-amber-950/15 border-amber-500/35'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-mono">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              isCrit
+                                ? 'bg-rose-600/30 border-rose-400/60 text-rose-200'
+                                : 'bg-amber-500/25 border-amber-400/60 text-amber-200'
+                            }`}
+                          >
+                            {isCrit ? 'CRITICO PLC' : 'WARNING'}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 border border-slate-700 text-cyan-300">
+                            {alert.machine_instance_id}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-950 border border-slate-700 text-slate-300">
+                            {alert.template_code}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-bold border flex items-center gap-1 ${
+                              alert.sorgente === 'DEMONE_5S'
+                                ? 'bg-indigo-500/20 border-indigo-400/40 text-indigo-200'
+                                : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200'
+                            }`}
+                          >
+                            {alert.sorgente === 'DEMONE_5S' ? (
+                              <Activity className="w-3 h-3" />
+                            ) : (
+                              <FileSpreadsheet className="w-3 h-3" />
+                            )}
+                            <span>{alert.sorgente === 'DEMONE_5S' ? 'Demone 5s' : 'CSV Manuale'}</span>
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-900 border border-slate-700 text-slate-300">
+                            Occorrenze: {alert.occorrenze}
+                          </span>
+                          {hasMultiplePlants && (
+                            <span className="text-[10px] text-slate-400">
+                              • {alert.stabilimentoNome.includes(' - ') ? alert.stabilimentoNome.split(' - ').slice(1).join(' - ') : alert.stabilimentoNome}
+                            </span>
+                          )}
+                        </div>
+
+                        <h3 className="text-sm font-bold text-white mt-1.5 font-mono flex flex-wrap items-center gap-2">
+                          <span>{alert.machine_name}</span>
+                          <span className="text-xs px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30">
+                            Codice: {alert.alarm_code}
+                          </span>
+                          <span className="text-[11px] font-normal text-slate-400">
+                            Stato: <strong className="text-slate-200">{alert.operational_state}</strong>
+                          </span>
+                        </h3>
+
+                        <p className="text-xs text-slate-300 mt-1">{alert.alarm_description}</p>
+
+                        <div className="mt-2 grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+                          <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                            <span className="text-slate-500 block text-[10px]">Parametro fuori soglia</span>
+                            <span className="text-cyan-300 font-bold">{alert.parametro_anomalo}</span>
+                          </div>
+                          <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                            <span className="text-slate-500 block text-[10px]">Valore / Soglia</span>
+                            <span className={`font-bold ${isCrit ? 'text-rose-300' : 'text-amber-300'}`}>
+                              {alert.valore_rilevato}
+                            </span>{' '}
+                            <span className="text-slate-400">({alert.soglia_superata})</span>
+                          </div>
+                          <div className="bg-slate-950/80 border border-slate-800 rounded-lg px-2.5 py-1.5">
+                            <span className="text-slate-500 block text-[10px]">Primo / Ultimo rilevamento</span>
+                            <span className="text-slate-200">
+                              {alert.timestamp} → {alert.ultimo_rilevamento}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-2 text-[11px] text-cyan-200/90 bg-cyan-950/20 border border-cyan-500/20 rounded-lg px-2.5 py-1.5 flex items-start gap-1.5">
+                          <Wrench className="w-3.5 h-3.5 text-cyan-400 shrink-0 mt-0.5" />
+                          <span>{alert.azione_suggerita}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex sm:flex-col items-center sm:items-end gap-1.5 shrink-0 font-mono">
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                            isResolved
+                              ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                              : isAck
+                                ? 'bg-cyan-500/20 border-cyan-400/40 text-cyan-200'
+                                : 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                          }`}
+                        >
+                          {alert.stato_gestione.replace(/_/g, ' ')}
+                        </span>
+
+                        {!isResolved && !isAck && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateAlertStatus(alert.stabilimentoId, alert.id, 'PRESO_IN_CARICO')}
+                            className="px-2.5 py-1.5 rounded-lg bg-cyan-600/25 hover:bg-cyan-600/40 border border-cyan-400/50 text-cyan-100 text-[11px] font-bold cursor-pointer transition-colors"
+                          >
+                            Prendi in carico
+                          </button>
+                        )}
+                        {!isResolved && (
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateAlertStatus(alert.stabilimentoId, alert.id, 'RISOLTO')}
+                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600/25 hover:bg-emerald-600/40 border border-emerald-400/50 text-emerald-100 text-[11px] font-bold cursor-pointer transition-colors"
+                          >
+                            Segna risolto
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Mobile Tab Switcher (<md screens) */}
+          <div className="md:hidden flex items-center gap-1.5 p-1 rounded-xl bg-slate-950 border border-slate-800 text-xs font-mono shrink-0">
         <button
           type="button"
           onClick={() => setMobileTab('list')}
@@ -702,6 +1048,8 @@ export const NotificationsView: React.FC<Props> = ({
           )}
         </div>
       </div>
+        </>
+      )}
     </div>
   );
 };

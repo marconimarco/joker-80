@@ -57,6 +57,13 @@ import { downloadAllCalculationsTxtFile } from '../utils/quantumAllCalcsTxtExpor
 import { UserAccount } from '../types/quantum';
 import { AutoScanSummary } from '../services/plantTelemetryScanner';
 import { IndustrialHelpTooltip } from './IndustrialHelpTooltip';
+import {
+  buildCrossFlowAlertContext,
+  CrossFlowDepartmentStatus,
+  getAlertsForCalculation,
+  getMachineAlerts,
+  MachineAlertEvent
+} from '../services/machineAlertStore';
 
 interface Props {
   onOpenCircuit: (calc: QuantumCalculationMeta, state?: string) => void;
@@ -760,15 +767,96 @@ export const QuantumCatalog: React.FC<Props> = ({
 
   const [isRecomputingAll, setIsRecomputingAll] = useState(false);
   const [recomputeProgress, setRecomputeProgress] = useState<{ current: number; total: number } | null>(null);
+  const [plantMachineAlerts, setPlantMachineAlerts] = useState<MachineAlertEvent[]>(() =>
+    activeTenant?.id ? getMachineAlerts(activeTenant.id) : []
+  );
+
+  useEffect(() => {
+    const tenantId = activeTenant?.id;
+    setPlantMachineAlerts(tenantId ? getMachineAlerts(tenantId) : []);
+    const onUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail?.tenantId || detail.tenantId === tenantId) {
+        setPlantMachineAlerts(tenantId ? getMachineAlerts(tenantId) : []);
+      }
+    };
+    window.addEventListener('machine-alerts-updated', onUpdated);
+    return () => window.removeEventListener('machine-alerts-updated', onUpdated);
+  }, [activeTenant?.id]);
+
+  const renderLinkedMachineAlertsBox = (calcId: number) => {
+    const linked = getAlertsForCalculation(calcId, activeTenant, plantMachineAlerts);
+    if (linked.length === 0) return null;
+    const hasCrit = linked.some(a => a.severity === 'CRITICAL');
+    return (
+      <div
+        className={`mt-2 rounded-lg border p-2.5 font-mono text-[11px] space-y-1.5 ${
+          hasCrit
+            ? 'bg-rose-950/30 border-rose-500/45 text-rose-100'
+            : 'bg-amber-950/25 border-amber-500/40 text-amber-100'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-bold uppercase tracking-wider text-[10px] flex items-center gap-1.5">
+            <AlertOctagon className={`w-3.5 h-3.5 shrink-0 ${hasCrit ? 'text-rose-400' : 'text-amber-400'}`} />
+            <span>Alert Macchinari Collegati ({linked.length})</span>
+          </span>
+          <span
+            className={`px-1.5 py-0.2 rounded text-[9px] font-bold border ${
+              hasCrit
+                ? 'bg-rose-600/30 border-rose-400/50 text-rose-200'
+                : 'bg-amber-500/25 border-amber-400/50 text-amber-200'
+            }`}
+          >
+            {hasCrit ? 'BLOCCO / CRITICO' : 'WARNING'}
+          </span>
+        </div>
+        <div className="space-y-1">
+          {linked.slice(0, 4).map(a => (
+            <div
+              key={a.id}
+              className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 bg-slate-950/70 border border-slate-800/80 rounded px-2 py-1"
+            >
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="font-bold text-cyan-300">{a.machine_instance_id}</span>
+                <span className="px-1 py-0.2 rounded bg-rose-500/20 text-rose-300 border border-rose-500/30 text-[9px] font-bold">
+                  {a.alarm_code}
+                </span>
+                <span className="text-[10px] text-slate-300 truncate">
+                  {a.parametro_anomalo}: <strong>{a.valore_rilevato}</strong> ({a.soglia_superata})
+                </span>
+              </div>
+              <span className="text-[9px] text-slate-400 shrink-0">
+                {a.operational_state} · {a.sorgente === 'DEMONE_5S' ? 'Demone 5s' : 'CSV'}
+              </span>
+            </div>
+          ))}
+          {linked.length > 4 && (
+            <div className="text-[10px] text-slate-400 pl-1">
+              +{linked.length - 4} ulteriori allarmi attivi — apri il tab Notifiche per il dettaglio completo.
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
 
   // Esegue il ricalcolo e re-sampling completo di tutti i circuiti quantistici per lo stabilimento
   const handleRecomputeAllCatalogCalcs = async () => {
-    const targetCalcs = plantSupportedCalcs.length > 0 ? plantSupportedCalcs : QUANTUM_CALCULATIONS;
+    const rawTargetCalcs = plantSupportedCalcs.length > 0 ? plantSupportedCalcs : QUANTUM_CALCULATIONS;
+    const targetCalcs = [
+      ...rawTargetCalcs.filter(c => c.id !== 27),
+      ...rawTargetCalcs.filter(c => c.id === 27),
+    ];
     setIsRecomputingAll(true);
     setRecomputeProgress({ current: 0, total: targetCalcs.length });
     const targetTenantId = activeTenant?.id;
     const liveTopoInputs = extractLivePlantTopologyInputs(activeTenant);
+    const activeAlerts = targetTenantId
+      ? getMachineAlerts(targetTenantId).filter(a => a.stato_gestione !== 'RISOLTO')
+      : [];
     const newResults: Record<number, any> = {};
+    const deptStatuses: CrossFlowDepartmentStatus[] = [];
 
     try {
       let count = 0;
@@ -780,10 +868,29 @@ export const QuantumCatalog: React.FC<Props> = ({
           const parsed = parseFlexibleInput(v, k);
           if (parsed !== undefined) inputs[k] = parsed;
         }
+        const linked = getAlertsForCalculation(calc.id, activeTenant, activeAlerts);
+        if (linked.length > 0) {
+          inputs.machine_alerts = linked;
+        }
+        if (calc.id === 27 && (deptStatuses.length > 0 || activeAlerts.length > 0)) {
+          const crossCtx = buildCrossFlowAlertContext(deptStatuses, activeAlerts);
+          inputs.stato_reparti = crossCtx.stato_reparti;
+          inputs.macchine_in_allarme = crossCtx.macchine_in_allarme;
+        }
         // Micro-intervallo realistico per simulare la sequenza di campionamento batch GPU/QPU
         await new Promise(r => setTimeout(r, 20));
         const res = await QuantumEngine.executeCalculation(calc.id, inputs);
         newResults[calc.id] = res;
+        if (calc.id !== 27) {
+          const ev = evaluateCalculationStatus(calc.id, res, inputs, calc.subFunction);
+          deptStatuses.push({
+            calcId: calc.id,
+            nome: calc.name,
+            modulo: calc.technicalModule,
+            livello: ev.livelloAllarme,
+            motivo: ev.livelloAllarme !== 'NORMALE' ? ev.titolo : undefined,
+          });
+        }
         count++;
         setRecomputeProgress({ current: count, total: targetCalcs.length });
       }
@@ -1218,6 +1325,7 @@ export const QuantumCatalog: React.FC<Props> = ({
             </div>
           );
         })()}
+        {renderLinkedMachineAlertsBox(calc.id)}
       </div>
     );
   };
@@ -1345,6 +1453,8 @@ export const QuantumCatalog: React.FC<Props> = ({
             </div>
           </div>
         </div>
+
+        {renderLinkedMachineAlertsBox(calc.id)}
 
         {/* Metriche dettagliate se presenti - Deduplicazione contro metrica principale */}
         {res?.metriche_dettagliate && Object.keys(res.metriche_dettagliate).length > 0 && (() => {

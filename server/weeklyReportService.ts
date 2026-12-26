@@ -208,7 +208,78 @@ export function generateWeeklyCertifiedPdfBuffer(
       }
 
       y += 20;
-      if (y > 660) {
+      if (y > 650) {
+        doc.addPage();
+        y = 48;
+      }
+
+      // Section 3: Per-Machine Alarm & PLC Block Breakdown
+      doc
+        .fillColor('#0f172a')
+        .font('Helvetica-Bold')
+        .fontSize(11)
+        .text('3. Dettaglio Allarmi e Blocchi per Singola Macchina', 42, y);
+      y += 18;
+
+      doc.rect(42, y, 511, 20).fill('#7f1d1d');
+      doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(8);
+      doc.text('ID Macchina', 48, y + 6, { width: 92 });
+      doc.text('Nome Macchina', 142, y + 6, { width: 120 });
+      doc.text('Allerte/Fermi', 264, y + 6, { width: 60 });
+      doc.text('Codici Errore PLC', 326, y + 6, { width: 102 });
+      doc.text('Parametro più critico', 430, y + 6, { width: 118 });
+      y += 22;
+
+      const alarmRows =
+        Array.isArray(agg.machineAlarmBreakdown) && agg.machineAlarmBreakdown.length > 0
+          ? agg.machineAlarmBreakdown
+          : [];
+
+      if (alarmRows.length === 0) {
+        doc.rect(42, y, 511, 22).fill('#f8fafc');
+        doc.fillColor('#475569').font('Helvetica').fontSize(8.5);
+        doc.text(
+          'Nessun blocco PLC o allerta per singola macchina registrati nella settimana selezionata.',
+          48,
+          y + 7,
+          { width: 498 }
+        );
+        y += 24;
+      } else {
+        for (let i = 0; i < alarmRows.length; i++) {
+          const ar = alarmRows[i];
+          const rowH = 26;
+          if (y + rowH > 710) {
+            doc.addPage();
+            y = 48;
+          }
+          if (i % 2 === 0) {
+            doc.rect(42, y, 511, rowH).fill(ar.totalAlerts5sOrStops > 0 ? '#fff1f2' : '#f8fafc');
+          }
+          doc.fillColor('#0f172a').font('Helvetica-Bold').fontSize(7.5);
+          doc.text(String(ar.machineInstanceId || 'NODO').slice(0, 20), 48, y + 6, { width: 92 });
+          doc.font('Helvetica').fontSize(7.5);
+          doc.text(String(ar.nome || '').slice(0, 28), 142, y + 6, { width: 120 });
+          doc
+            .fillColor(ar.totalAlerts5sOrStops > 0 ? '#b91c1c' : '#334155')
+            .font('Helvetica-Bold')
+            .text(`${ar.totalAlerts5sOrStops}`, 264, y + 6, { width: 60 });
+          doc
+            .fillColor('#334155')
+            .font('Helvetica')
+            .text(
+              ar.plcErrorCodes && ar.plcErrorCodes.length > 0 ? ar.plcErrorCodes.join(', ').slice(0, 26) : '—',
+              326,
+              y + 6,
+              { width: 102 }
+            );
+          doc.text(String(ar.mostCriticalParam || '—').slice(0, 32), 430, y + 6, { width: 118 });
+          y += rowH;
+        }
+      }
+
+      y += 20;
+      if (y > 650) {
         doc.addPage();
         y = 48;
       }
@@ -219,7 +290,7 @@ export function generateWeeklyCertifiedPdfBuffer(
         .fillColor('#0e7490')
         .font('Helvetica-Bold')
         .fontSize(10.5)
-        .text('3. Sigillo Crittografico di Integrità & Retention Database', 54, y + 12);
+        .text('4. Sigillo Crittografico di Integrità & Retention Database', 54, y + 12);
 
       doc
         .fillColor('#0f172a')
@@ -321,6 +392,7 @@ export async function runWeeklyClosureForPlant(params: {
   azienda?: string;
   recipients: string[];
   weekEndEpoch?: number;
+  machineAlerts?: Array<Record<string, any>>;
   onAnnualHistoryCompacted?: (
     stabilimentoId: string,
     weekStartEpoch: number,
@@ -337,6 +409,59 @@ export async function runWeeklyClosureForPlant(params: {
     weekEndEpoch,
     { stabilimentoNome: params.stabilimentoNome, azienda: params.azienda }
   );
+
+  // Merge client-tracked per-machine alerts (including CSV_MANUALE & DEMONE_5S events) into PDF breakdown
+  if (Array.isArray(params.machineAlerts) && params.machineAlerts.length > 0) {
+    const breakdownMap = new Map<
+      string,
+      {
+        machineInstanceId: string;
+        nome: string;
+        templateCode?: string;
+        totalAlerts5sOrStops: number;
+        plcErrorCodes: string[];
+        mostCriticalParam: string;
+        source: string;
+      }
+    >();
+    for (const existing of aggregation.machineAlarmBreakdown || []) {
+      breakdownMap.set(existing.machineInstanceId, {
+        ...existing,
+        plcErrorCodes: [...(existing.plcErrorCodes || [])],
+      });
+    }
+    for (const ev of params.machineAlerts) {
+      if (!ev || typeof ev !== 'object') continue;
+      const mId = String(ev.machine_instance_id || '').trim().slice(0, 80);
+      if (!mId) continue;
+      const occ = Math.max(1, Math.min(100000, Number(ev.occorrenze) || 1));
+      const code = String(ev.alarm_code || '').trim().slice(0, 40);
+      const paramStr = `${String(ev.parametro_anomalo || '').trim()} (${String(ev.valore_rilevato ?? '').trim()})`.trim();
+      const prev = breakdownMap.get(mId);
+      if (prev) {
+        prev.totalAlerts5sOrStops += occ;
+        if (code && !['OK', '0', 'NONE'].includes(code.toUpperCase()) && !prev.plcErrorCodes.includes(code)) {
+          prev.plcErrorCodes.push(code);
+        }
+        if (paramStr && (prev.mostCriticalParam === 'Nessuna soglia superata' || !prev.mostCriticalParam)) {
+          prev.mostCriticalParam = paramStr;
+        }
+      } else {
+        breakdownMap.set(mId, {
+          machineInstanceId: mId,
+          nome: String(ev.machine_name || mId).slice(0, 80),
+          templateCode: ev.template_code ? String(ev.template_code).slice(0, 40) : undefined,
+          totalAlerts5sOrStops: occ,
+          plcErrorCodes: code && !['OK', '0', 'NONE'].includes(code.toUpperCase()) ? [code] : [],
+          mostCriticalParam: paramStr || 'Allarme PLC',
+          source: String(ev.sorgente || 'DEMONE_5S'),
+        });
+      }
+    }
+    aggregation.machineAlarmBreakdown = Array.from(breakdownMap.values()).sort(
+      (a, b) => b.totalAlerts5sOrStops - a.totalAlerts5sOrStops
+    );
+  }
 
   const reportId = `wrep_${aggregation.stabilimentoId}_${new Date(weekEndEpoch).toISOString().slice(0, 10).replace(/-/g, '')}_${Date.now().toString(36)}`;
   const dataIntegrityHash = crypto

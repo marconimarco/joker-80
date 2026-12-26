@@ -587,7 +587,7 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
     nativeAliases: {
       potenza_bus_kw: 'potenza_erogata_totale_kw',
       cadenza_pezzi_min: 'throughput_pallet_ora',
-      temp_statore_c: 'temperatura_media_c',
+      temp_statore_c: 'temp_statore_c',
       velocita_mover_ms: 'velocita_ms',
     },
     signatureColumns: ['mover_attivi', 'temp_statore_c', 'errore_inseguimento_um', 'potenza_bus_kw'],
@@ -893,6 +893,131 @@ export const OEM_CSV_PRESETS: OemCsvPreset[] = [
   },
 ];
 
+export const EXTRA_GENERIC_AND_OEM_ALIASES: Record<string, string> = {
+  // Generici inglesi & PLC comuni
+  machine_id: 'machine_instance_id',
+  device_id: 'machine_instance_id',
+  asset_id: 'machine_instance_id',
+  equipment_id: 'machine_instance_id',
+  tag_macchina: 'machine_instance_id',
+  plc_id: 'machine_instance_id',
+  unit_name: 'machine_instance_id',
+  status: 'operational_state',
+  state: 'operational_state',
+  machine_state: 'operational_state',
+  packml_state: 'operational_state',
+  stato: 'operational_state',
+  stato_macchina: 'operational_state',
+  alarm: 'alarm_code',
+  error_code: 'alarm_code',
+  fault_code: 'alarm_code',
+  first_out_fault: 'alarm_code',
+  codice_allarme: 'alarm_code',
+  inverter_temp: 'temperatura_inverter_c',
+  inverter_temp_c: 'temperatura_inverter_c',
+  drive_temp: 'temperatura_inverter_c',
+  temp_inverter: 'temperatura_inverter_c',
+  temp_drive: 'temperatura_inverter_c',
+  motor_current: 'corrente_inverter_a',
+  motor_current_a: 'corrente_inverter_a',
+  current_a: 'corrente_inverter_a',
+  corrente_assorbita_a: 'corrente_inverter_a',
+  load_current: 'corrente_inverter_a',
+  air_pressure: 'pressione_aria_bar',
+  air_pressure_bar: 'pressione_aria_bar',
+  pneumatic_pressure: 'pressione_aria_bar',
+  pressione_aria: 'pressione_aria_bar',
+  cabinet_temp: 'temp_quadro_o_igbt_c',
+  panel_temp: 'temp_quadro_o_igbt_c',
+  igbt_temp: 'temp_quadro_o_igbt_c',
+  temp_quadro: 'temp_quadro_o_igbt_c',
+  spindle_rpm: 'mandrino_rpm',
+  motor_rpm: 'mandrino_rpm',
+  table_speed_rpm: 'rpm_tavola_bema',
+
+  // Siemens (S7/WinCC/SINUMERIK/SINAMICS/SITRANS)
+  db_temp: 'temperatura_processo_c',
+  motor_temp_act: 'temp_giunti_c',
+  actual_current: 'corrente_inverter_a',
+  torque_act: 'coppia_motori_nm',
+  spindle_speed: 'mandrino_rpm',
+  flow_rate_act: 'portata_fluido_l_h',
+  profinet_errors: 'errori_bus',
+  plc_cycle_ms: 'scan_time_ms',
+
+  // Rockwell / Allen-Bradley (ControlLogix/PowerFlex/iTRAK)
+  output_current: 'corrente_inverter_a',
+  heatsink_temp: 'temp_quadro_o_igbt_c',
+  bus_voltage: 'corrente_bus_dc_a',
+  mover_pos_err: 'errore_inseguimento_um',
+  mover_vel_act: 'velocita_mover_ms',
+
+  // Beckhoff / B&R (TwinCAT/XTS/ACOPOStrak)
+  mover_count: 'mover_attivi',
+  track_gap_mm: 'gap_levitazione_mm',
+  stator_temp: 'temp_statore_c',
+  lag_error_um: 'errore_inseguimento_um',
+  ethercat_wc_err: 'errori_bus',
+
+  // Fanuc / ABB / KUKA / UR / Comau (Robotica & Cobot)
+  j1_torque: 'coppia_motori_nm',
+  max_joint_torque: 'coppia_picco_nm',
+  tcp_speed: 'velocita_ms',
+  wrist_vib_g: 'vibrazione_cuscinetti_g',
+  vacuum_level_bar: 'pressione_vuoto_bar',
+  grip_force_n: 'forza_pinze_n',
+  joint_max_temp: 'temp_giunti_c',
+  payload_mass: 'payload_kg',
+
+  // Elettric80 / Robopac / Krones / Sidel / Tetra Pak / IMA (Fine Linea & Packaging)
+  turntable_rpm: 'rpm_tavola_bema',
+  prestretch_ratio: 'rapporto_prestiro_pct',
+  film_tension_n: 'tensione_newton',
+  film_gauge_um: 'spessore_film_micron',
+  sealing_bar_temp: 'temp_barra_saldante_c',
+  clamp_force_n: 'forza_serraggio_carico_n',
+  bottle_bpm: 'cadenza_pezzi_ora',
+  filler_press_bar: 'pressione_linea_bar',
+  sterilizer_temp_c: 'temperatura_processo_c',
+  blister_rejects: 'difetti_rilevati_count',
+  pallet_per_hour: 'throughput_pallet_ora',
+
+  // SACMI / Bühler / GEA (Processo, Presse, Molini, Fluidi)
+  press_force_bar: 'pressione_pressa_bar',
+  kiln_temp_c: 'temperatura_processo_c',
+  contour_dev_um: 'scostamento_contorno_um',
+  roll_gap_mm: 'gap_levitazione_mm',
+  throughput_t_h: 'tonnellate_ora',
+  homogenizer_press_bar: 'pressione_omog_bar',
+  valve_open_pct: 'apertura_valvola_pct',
+  pump_vib_rms: 'vibrazione_pompa_g',
+  air_leak_nlmin: 'perdita_aria_nl_min',
+
+  // Endress+Hauser / VEGA / KROHNE (Strumentazione)
+  mass_flow_kgh: 'portata_massica_kg_h',
+  tank_level_pct: 'livello_serbatoio_pct',
+  process_press_bar: 'pressione_processo_bar',
+  ph_meas: 'ph_valore',
+  conductivity_mscm: 'conducibilita_ms_cm',
+  density_kgm3: 'portata_massica_kg_h',
+
+  // Cognex / Keyence / SICK (Visione & Barcode)
+  ocr_grade_iso: 'grado_qualita_stampa_iso',
+  print_contrast_pct: 'contrasto_ottico_pct',
+  head_temp_c: 'temp_testina_termica_c',
+  barcode_reads_h: 'cadenza_pezzi_ora',
+  vision_match_pct: 'percentuale_conformita_pct',
+  defect_count: 'difetti_rilevati_count',
+
+  // LGV / AGV / AMR & Quadrupedi (E80, Omron, MiR, Boston Dynamics Spot/Atlas)
+  battery_soh: 'statoSaluteSoH',
+  cell_temp_max: 'temperatura_batterie_c',
+  lidar_min_dist_mm: 'ostacolo_rilevato_mm',
+  slam_confidence_pct: 'navigazione_slam_pct',
+  fork_load_kg: 'carico_kg',
+  charge_current_a: 'corrente_carica_a',
+};
+
 export const ALL_OEM_NATIVE_ALIAS_MAP: Record<string, string> = (() => {
   const map: Record<string, string> = {};
   for (const preset of OEM_CSV_PRESETS) {
@@ -901,6 +1026,12 @@ export const ALL_OEM_NATIVE_ALIAS_MAP: Record<string, string> = (() => {
       if (k && !map[k]) {
         map[k] = canonical;
       }
+    }
+  }
+  for (const [rawKey, canonical] of Object.entries(EXTRA_GENERIC_AND_OEM_ALIASES)) {
+    const k = rawKey.toLowerCase().trim().replace(/[\s-]+/g, '_');
+    if (k && !map[k]) {
+      map[k] = canonical;
     }
   }
   return map;

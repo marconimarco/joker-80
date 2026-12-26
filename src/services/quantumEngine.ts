@@ -226,9 +226,14 @@ function aggregateUpstreamLines(raw: unknown): AggregatedUpstreamSummary | null 
 
   const faultCount = lines.filter(l =>
     l.operational_state.includes('ALLARME') ||
+    l.operational_state.includes('ALARM') ||
     l.operational_state.includes('STOP') ||
     l.operational_state.includes('FAULT') ||
-    l.operational_state.includes('BLOCCO')
+    l.operational_state.includes('BLOCCO') ||
+    l.operational_state.includes('ERROR') ||
+    l.operational_state.includes('ERRORE') ||
+    l.operational_state.includes('EMERGENZA') ||
+    l.operational_state.includes('CRITICAL')
   ).length;
   const runningCount = lines.length - faultCount;
   const totalCadenzaOra = Number(lines.reduce((acc, l) => acc + l.cadenza_pezzi_ora, 0).toFixed(1));
@@ -1760,6 +1765,11 @@ export const QuantumEngine = {
       gap_levitazione_mm: gapMm,
       stabilita_levitazione_pct: stabilitaPct,
       stato_track: statoTrack,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `Temp statore ${tStat}°C | Errore inseguimento ${errUm} µm | Gap levitazione ${gapMm} mm.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -1828,6 +1838,11 @@ export const QuantumEngine = {
       scarti_pct: scarti,
       resa_qualita_pct: resaPct,
       stato_processo: statoProcesso,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `Temp processo ${temp}°C | Scostamento contorno ${scost} µm | Scarti lotto ${scarti}%.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -1896,6 +1911,11 @@ export const QuantumEngine = {
       vibrazione_pompa_g: vib,
       rischio_cavitazione_pct: rischioCavPct,
       stato_circuito: statoCircuito,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `Vibrazione pompa ${vib} g | Pressione linea ${press} bar | Perdita aria ${perdita} Nl/min.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -1977,6 +1997,11 @@ export const QuantumEngine = {
       conducibilita_ms_cm: cond,
       coerenza_misure_pct: coerenzaPct,
       stato_bilancio: statoBilancio,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `Livello serbatoio ${livello}% | Pressione processo ${press} bar | pH ${ph}.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -2057,6 +2082,11 @@ export const QuantumEngine = {
       temp_quadro_o_igbt_c: temp,
       indice_salute_ot_pct: salutePct,
       stato_controllo: statoControllo,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `Scan time PLC ${scan} ms | CPU ${cpu}% | Errori bus ${errBus} | Temp quadro ${temp}°C.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -2125,6 +2155,11 @@ export const QuantumEngine = {
       saturazione_buffer: buf,
       indice_equilibrio_impianto_pct: equilibrioPct,
       stato_flusso: statoFlusso,
+      ...(isCrit || isWarn
+        ? {
+            motivo_allarme: `OEE impianto ${oee}% | Scarti globali ${scarti}% | Buffer inter-reparto ${Math.round(buf * 100)}%.`,
+          }
+        : {}),
       stato_qubit: most_probable,
       stato_qubit_dominante: most_probable,
       stato_dominante: most_probable,
@@ -2589,10 +2624,122 @@ export const QuantumEngine = {
         if (up) {
           (result as any).linee_monte_aggregate = up;
         }
+        // Cross-department & per-machine alarm degradation into #27
+        const deptList = Array.isArray(payload.stato_reparti) ? payload.stato_reparti : [];
+        const faultMachines = Array.isArray(payload.macchine_in_allarme) ? payload.macchine_in_allarme : [];
+        const critDepts = deptList.filter((d: any) => String(d?.livello || '').toUpperCase() === 'CRITICO');
+        const warnDepts = deptList.filter((d: any) => String(d?.livello || '').toUpperCase() === 'ATTENZIONE');
+        const critMachines = faultMachines.filter(
+          (m: any) =>
+            String(m?.severity || '').toUpperCase() === 'CRITICAL' ||
+            /FAULT|ERROR|ERRORE|STOP|BLOCCO|EMERGENZA|ALARM|ALLARME/i.test(String(m?.operational_state || ''))
+        );
+        if (critDepts.length > 0 || warnDepts.length > 0 || faultMachines.length > 0) {
+          const penalty = Math.min(
+            65,
+            critDepts.length * 7.5 + warnDepts.length * 2.5 + critMachines.length * 9 + (faultMachines.length - critMachines.length) * 3.5
+          );
+          const baseEq = finiteOr(result.indice_equilibrio_impianto_pct, 88.0);
+          const degradedEq = Number(Math.max(5.0, baseEq - penalty).toFixed(1));
+          const hasCriticalBlock = critDepts.length > 0 || critMachines.length > 0;
+          const blockingNames = [
+            ...critMachines.map((m: any) => `${m.machine_instance_id} [${m.alarm_code || m.operational_state}]`),
+            ...faultMachines
+              .filter((m: any) => !critMachines.includes(m))
+              .slice(0, 3)
+              .map((m: any) => `${m.machine_instance_id} (${m.parametro_anomalo})`),
+          ];
+          const blockingDeptNames = [
+            ...critDepts.map((d: any) => `#${d.calcId} ${d.modulo}`),
+            ...warnDepts.slice(0, 3).map((d: any) => `#${d.calcId} ${d.modulo}`),
+          ];
+          const blockerTextParts: string[] = [];
+          if (blockingNames.length > 0) blockerTextParts.push(`Macchine in blocco/allerta: ${blockingNames.slice(0, 5).join(', ')}`);
+          if (blockingDeptNames.length > 0) blockerTextParts.push(`Reparti degradati: ${blockingDeptNames.slice(0, 5).join(', ')}`);
+          const blockerSummary = blockerTextParts.join(' | ');
+
+          const escalatedBias = Math.min(0.96, 0.55 + penalty / 100);
+          const resampled = sampleQuantumCircuit(
+            4,
+            true,
+            escalatedBias,
+            `c27:alert:${degradedEq}:${critDepts.length}:${faultMachines.length}`
+          );
+
+          result = {
+            ...result,
+            indice_equilibrio_impianto_pct: degradedEq,
+            stato_flusso: hasCriticalBlock
+              ? 'CRITICO - Blocco Multi-Reparto Propagato'
+              : 'ATTENZIONE - Degrado Cross-Reparto Propagato',
+            stato_qubit: resampled.most_probable,
+            stato_qubit_dominante: resampled.most_probable,
+            stato_dominante: resampled.most_probable,
+            distribuzione_campionata: resampled.distribution,
+            metrica_principale_valore: `${degradedEq}%`,
+            metriche_dettagliate: {
+              ...(result.metriche_dettagliate || {}),
+              'Equilibrio Impianto': `${degradedEq}% (penalità -${penalty.toFixed(1)}%)`,
+              'Reparti Critici / Att.': `${critDepts.length} / ${warnDepts.length}`,
+              'Macchine in Allarme': `${faultMachines.length}`,
+            },
+            motivo_allarme: [result.motivo_allarme, blockerSummary].filter(Boolean).join(' — '),
+            azione_correttiva_suggerita: `Intervenire sui nodi bloccanti (${blockingNames.slice(0, 3).join(', ') || blockingDeptNames.slice(0, 3).join(', ')}) per ripristinare il flusso end-to-end.`,
+            reparti_degradati: { critici: critDepts.length, attenzione: warnDepts.length, elenco: [...critDepts, ...warnDepts] },
+            macchine_bloccanti: faultMachines,
+          };
+        }
         break;
       }
       default:
         throw new Error(`Calcolo ID ${id} non riconosciuto. Range valido 1-27.`);
+    }
+
+    // Propagate single-machine PLC/threshold alerts directly into calculation output (#1–#27)
+    const activeNodeAlerts = Array.isArray(payload.machine_alerts)
+      ? payload.machine_alerts.filter((a: any) => a && a.stato_gestione !== 'RISOLTO')
+      : [];
+    if (activeNodeAlerts.length > 0) {
+      const hasCriticalMachine = activeNodeAlerts.some(
+        (a: any) => String(a.severity || '').toUpperCase() === 'CRITICAL'
+      );
+      const alertSummary = activeNodeAlerts
+        .slice(0, 4)
+        .map((a: any) => `${a.machine_instance_id} [${a.alarm_code || a.operational_state}] (${a.parametro_anomalo}: ${a.valore_rilevato})`)
+        .join('; ');
+      const extraMotivo = `Allarmi macchinari collegati: ${alertSummary}${activeNodeAlerts.length > 4 ? ` (+${activeNodeAlerts.length - 4})` : ''}`;
+
+      const prevQubitLen =
+        typeof result.stato_qubit === 'string' && result.stato_qubit.length > 0
+          ? result.stato_qubit.length
+          : 4;
+      const alertBias = hasCriticalMachine ? 0.91 : 0.72;
+      const alertSample = sampleQuantumCircuit(
+        Math.min(6, Math.max(2, prevQubitLen)),
+        true,
+        alertBias,
+        `alert:${id}:${activeNodeAlerts.length}:${activeNodeAlerts[0]?.alarm_code || 'A'}`
+      );
+
+      result = {
+        ...result,
+        machine_alerts_attivi: activeNodeAlerts,
+        motivo_allarme: result.motivo_allarme
+          ? `${result.motivo_allarme} | ${extraMotivo}`
+          : extraMotivo,
+        stato_qubit: alertSample.most_probable,
+        stato_qubit_dominante: alertSample.most_probable,
+        stato_dominante: alertSample.most_probable,
+        distribuzione_campionata: alertSample.distribution,
+        ...(hasCriticalMachine
+          ? {
+              livello_rischio_macchina: 'CRITICO',
+              azione_correttiva_suggerita:
+                activeNodeAlerts[0]?.azione_suggerita ||
+                result.azione_correttiva_suggerita,
+            }
+          : { livello_rischio_macchina: 'ATTENZIONE' }),
+      };
     }
 
     const executionTimeMs = Math.round(performance.now() - startTime) + 12;

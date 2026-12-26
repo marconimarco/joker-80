@@ -30,8 +30,51 @@ const PRESERVED_IDENTIFIER_KEYS = new Set([
   'evento_o_allarme',
   'ricetta_attiva',
   'operatore',
-  'note'
+  'note',
+  'alarm_code',
+  'faultcode',
+  'alarm_description',
+  'operational_state',
+  'machine_instance_id',
+  'encyclopedia_id',
+  'id_macchina',
+  'id_lotto_materiale',
+  'destinazione'
 ]);
+
+const NON_NUMERIC_PLACEHOLDERS = new Set([
+  'n/d',
+  'nd',
+  'n/a',
+  'na',
+  'null',
+  'nil',
+  'none',
+  'nan',
+  'undefined',
+  'inf',
+  '-inf',
+  '+inf',
+  '-',
+  '--',
+  '---',
+  'err',
+  'error',
+  '#n/a',
+  '#value!',
+  '#ref!',
+  '#div/0!'
+]);
+
+export function isNumericPlaceholderString(val: unknown): boolean {
+  if (typeof val !== 'string') return false;
+  return NON_NUMERIC_PLACEHOLDERS.has(val.trim().toLowerCase());
+}
+
+export function isPreservedIdentifierKey(key?: string): boolean {
+  if (!key) return false;
+  return PRESERVED_IDENTIFIER_KEYS.has(key.toLowerCase().trim());
+}
 
 const BOOLEAN_KEYS = new Set([
   'sagoma_fuori_asse',
@@ -61,7 +104,8 @@ export function parseBooleanInput(value: any, fallback: boolean = false): boolea
 
 export function parseFlexibleInput(val: any, key?: string): any {
   if (val === undefined || val === null) return val;
-  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : undefined;
+  if (typeof val === 'boolean') return val;
   if (Array.isArray(val) || (typeof val === 'object' && val !== null)) return val;
   if (typeof val !== 'string') return val;
 
@@ -72,6 +116,14 @@ export function parseFlexibleInput(val: any, key?: string): any {
     if (normalizedKey && PRESERVED_IDENTIFIER_KEYS.has(normalizedKey)) {
       return '';
     }
+    return undefined;
+  }
+
+  // Scarta testi segnaposto non numerici ("N/D", "N/A", "NULL", ecc.) sui campi numerici
+  if (
+    (!normalizedKey || !PRESERVED_IDENTIFIER_KEYS.has(normalizedKey)) &&
+    NON_NUMERIC_PLACEHOLDERS.has(trimmed.toLowerCase())
+  ) {
     return undefined;
   }
 

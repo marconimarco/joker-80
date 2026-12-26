@@ -23,6 +23,8 @@ interface Props {
   activeView: 'catalog' | 'notifications' | 'admin';
   onChangeView: (view: 'catalog' | 'notifications' | 'admin') => void;
   anomaliesCount?: number;
+  machineAlertsCount?: number;
+  calcAnomaliesCount?: number;
   isScanning?: boolean;
   onOpenCompanyPlantSelector: () => void;
 }
@@ -35,9 +37,13 @@ export const Header: React.FC<Props> = ({
   activeView,
   onChangeView,
   anomaliesCount = 0,
+  machineAlertsCount = 0,
+  calcAnomaliesCount,
   isScanning = false,
   onOpenCompanyPlantSelector,
 }) => {
+  const effectiveCalcAnomalies = calcAnomaliesCount !== undefined ? calcAnomaliesCount : anomaliesCount;
+  const hasAnyAlert = machineAlertsCount > 0 || effectiveCalcAnomalies > 0;
   const isAdmin = currentUser.ruolo === 'Amministratore';
   const isResponsabile = currentUser.ruolo === 'Responsabile di Stabilimento';
 
@@ -197,11 +203,22 @@ export const Header: React.FC<Props> = ({
               }`}
               title="Centro Notifiche & Problematiche Fuori Linea"
             >
-              <Bell className={`w-4 h-4 ${isScanning ? 'animate-spin text-amber-400' : anomaliesCount > 0 ? 'text-amber-400 animate-bounce' : 'text-slate-400'}`} />
+              <Bell className={`w-4 h-4 ${isScanning ? 'animate-spin text-amber-400' : hasAnyAlert ? 'text-amber-400 animate-bounce' : 'text-slate-400'}`} />
               <span>Notifiche</span>
-              {anomaliesCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-rose-500 text-white shadow-sm animate-pulse">
-                  {anomaliesCount}
+              {machineAlertsCount > 0 && (
+                <span
+                  className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-rose-600 text-white shadow-sm animate-pulse border border-rose-400/50"
+                  title={`${machineAlertsCount} allarmi attivi su singole macchine / PLC`}
+                >
+                  PLC {machineAlertsCount}
+                </span>
+              )}
+              {effectiveCalcAnomalies > 0 && (
+                <span
+                  className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-amber-500 text-slate-950 shadow-sm"
+                  title={`${effectiveCalcAnomalies} allerte sui 27 moduli quantistici`}
+                >
+                  Q {effectiveCalcAnomalies}
                 </span>
               )}
             </button>

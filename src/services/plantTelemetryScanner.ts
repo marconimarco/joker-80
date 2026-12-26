@@ -8,6 +8,14 @@ import {
 import { QuantumEngine } from './quantumEngine';
 import { PlantTelemetryHistoryService, TelemetryDataSource } from './plantTelemetryHistory';
 import { finiteOr, parseFlexibleInput } from '../utils/inputParser';
+import {
+  buildCrossFlowAlertContext,
+  CrossFlowDepartmentStatus,
+  extractMachineAlertsFromDaemonPacket,
+  getAlertsForCalculation,
+  getMachineAlerts,
+  upsertMachineAlerts,
+} from './machineAlertStore';
 
 export interface PlantNotification {
   id: string;
@@ -38,6 +46,7 @@ export interface AutoScanSummary {
   attenzioneCount: number;
   normaliCount: number;
   nonApplicabiliCount: number;
+  machineAlertsCount?: number;
   durataMs: number;
   notifiche: PlantNotification[];
 }
@@ -90,26 +99,37 @@ export class PlantTelemetryScanner {
         const ct = latestRes.headers.get('content-type') || '';
         if (latestRes.ok && ct.includes('application/json')) {
           const latestData = await latestRes.json();
-          if (latestData?.plantLatestMachineOverrides && typeof latestData.plantLatestMachineOverrides === 'object') {
+          const daemonMachineOv =
+            latestData?.plantLatestMachineOverrides &&
+            typeof latestData.plantLatestMachineOverrides === 'object' &&
+            Object.keys(latestData.plantLatestMachineOverrides).length > 0
+              ? latestData.plantLatestMachineOverrides
+              : null;
+          if (daemonMachineOv) {
             try {
-              if (typeof localStorage !== 'undefined' && Object.keys(latestData.plantLatestMachineOverrides).length > 0) {
+              if (typeof localStorage !== 'undefined') {
                 localStorage.setItem(
                   `joker_machine_telemetry_${tenant.id}`,
-                  JSON.stringify(latestData.plantLatestMachineOverrides)
+                  JSON.stringify(daemonMachineOv)
                 );
               }
             } catch {}
           }
+          // Ingest any per-machine PLC/threshold/5s alerts from daemon packet & overrides
+          try {
+            const incomingDaemonAlerts = extractMachineAlertsFromDaemonPacket(
+              latestData?.plantLatestPacket,
+              tenant,
+              daemonMachineOv
+            );
+            if (incomingDaemonAlerts.length > 0) {
+              upsertMachineAlerts(tenant.id, incomingDaemonAlerts);
+            }
+          } catch {}
           if (latestData?.plantLatestDaemonInputs && typeof latestData.plantLatestDaemonInputs === 'object') {
             daemonInputs = latestData.plantLatestDaemonInputs;
             daemonReceivedAtEpoch = Number(latestData.plantLatestPacketEpoch || 0);
-            const machineOv =
-              latestData?.plantLatestMachineOverrides &&
-              typeof latestData.plantLatestMachineOverrides === 'object' &&
-              Object.keys(latestData.plantLatestMachineOverrides).length > 0
-                ? latestData.plantLatestMachineOverrides
-                : undefined;
-            if (Object.keys(daemonInputs).length > 0 || machineOv) {
+            if (Object.keys(daemonInputs).length > 0 || daemonMachineOv) {
               import('./cloudSqlSyncService')
                 .then(mod =>
                   mod.syncPlantOverrideToSql(
@@ -117,7 +137,7 @@ export class PlantTelemetryScanner {
                     latestData.plantDataSourceLabel || 'Demone Locale PC',
                     [],
                     daemonInputs,
-                    machineOv
+                    daemonMachineOv || undefined
                   )
                 )
                 .catch(() => {});
@@ -163,8 +183,18 @@ export class PlantTelemetryScanner {
       }
     };
 
-    // Run all 27 calculations sequentially with topology baseline + live daemon & CSV data (latest real source wins on collisions)
-    for (const calc of QUANTUM_CALCULATIONS) {
+    // Load active per-machine alerts for this plant
+    const allStoredMachineAlerts = getMachineAlerts(tenant.id);
+    const activeMachineAlerts = allStoredMachineAlerts.filter(a => a.stato_gestione !== 'RISOLTO');
+
+    // Run #1–#26 FIRST so #27 (Cross-Flow Optimizer) always receives live department statuses & alarmed machines
+    const orderedCalcs = [
+      ...QUANTUM_CALCULATIONS.filter(c => c.id !== 27),
+      ...QUANTUM_CALCULATIONS.filter(c => c.id === 27),
+    ];
+    const departmentStatuses: CrossFlowDepartmentStatus[] = [];
+
+    for (const calc of orderedCalcs) {
       const app = getCalculationApplicability(calc.id, tenant);
       if (app.applicability === 'NON_APPLICABILE') {
         nonApplicabiliCount++;
@@ -201,9 +231,33 @@ export class PlantTelemetryScanner {
         applyOverrides(inputs, daemonInputs);
         applyOverrides(inputs, csvOverrides);
       }
+
+      // Attach linked per-machine active alerts
+      const linkedAlerts = getAlertsForCalculation(calc.id, tenant, activeMachineAlerts);
+      if (linkedAlerts.length > 0) {
+        inputs.machine_alerts = linkedAlerts;
+      }
+
+      // Inject cross-department & machine alarm context into #27
+      if (calc.id === 27 && (departmentStatuses.length > 0 || activeMachineAlerts.length > 0)) {
+        const crossCtx = buildCrossFlowAlertContext(departmentStatuses, activeMachineAlerts);
+        inputs.stato_reparti = crossCtx.stato_reparti;
+        inputs.macchine_in_allarme = crossCtx.macchine_in_allarme;
+      }
+
       const res: QuantumExecutionResult = await QuantumEngine.executeCalculation(calc.id, inputs);
 
       const alertInfo = this.evaluateCalculationHealth(calc.id, res, inputs, tenant, calc.subFunction);
+
+      if (calc.id !== 27) {
+        departmentStatuses.push({
+          calcId: calc.id,
+          nome: calc.name,
+          modulo: calc.technicalModule,
+          livello: alertInfo.livelloAllarme,
+          motivo: alertInfo.livelloAllarme !== 'NORMALE' ? alertInfo.titolo : undefined,
+        });
+      }
 
       if (alertInfo.livelloAllarme === 'CRITICO') {
         criticiCount++;
@@ -235,6 +289,9 @@ export class PlantTelemetryScanner {
       notifications.push(notif);
     }
 
+    // Keep notifications ordered by calculation ID (#1..#27)
+    notifications.sort((a, b) => a.calcoloId - b.calcoloId);
+
     const duration = Math.round(performance.now() - startTime);
 
     const summary: AutoScanSummary = {
@@ -248,6 +305,7 @@ export class PlantTelemetryScanner {
       attenzioneCount,
       normaliCount,
       nonApplicabiliCount,
+      machineAlertsCount: activeMachineAlerts.length,
       durataMs: duration,
       notifiche: notifications
     };

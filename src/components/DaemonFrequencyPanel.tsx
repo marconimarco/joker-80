@@ -653,6 +653,14 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
     setIsRunningWeeklyReport(true);
     setWeeklyFeedback(null);
     const emails = sanitizeEmailList(recipientsInput);
+    let storedMachineAlerts: Array<Record<string, any>> = [];
+    try {
+      const raw = localStorage.getItem(`joker_machine_alerts_${activeTenant.id}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) storedMachineAlerts = parsed;
+      }
+    } catch {}
     try {
       const res = await fetch('/api/reports/weekly/run', {
         method: 'POST',
@@ -666,6 +674,7 @@ export const DaemonFrequencyPanel: React.FC<Props> = ({
           stabilimentoNome: activeTenant.nome,
           azienda: activeTenant.azienda,
           recipients: emails,
+          machineAlerts: storedMachineAlerts,
         }),
       });
       const ct = (res.headers.get('content-type') || '').toLowerCase();

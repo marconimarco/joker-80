@@ -20,7 +20,11 @@ import {
 import { FactoryTenant, MachineAsset } from '../types/quantum';
 import { AuthStorage } from '../services/authStorage';
 import { PlantTelemetryHistoryService, TelemetryDataSource } from '../services/plantTelemetryHistory';
-import { parseFlexibleInput } from '../utils/inputParser';
+import {
+  parseFlexibleInput,
+  isNumericPlaceholderString,
+  isPreservedIdentifierKey,
+} from '../utils/inputParser';
 import {
   parsePlantCsvContent,
   CANONICAL_CSV_TARGETS,
@@ -41,6 +45,10 @@ import {
   type OemCsvPreset
 } from '../data/oemCsvPresets';
 import { syncPlantOverrideToSql } from '../services/cloudSqlSyncService';
+import {
+  extractMachineAlertsFromBuckets,
+  upsertMachineAlerts,
+} from '../services/machineAlertStore';
 
 interface Props {
   isOpen: boolean;
@@ -419,6 +427,14 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         });
       }
 
+      // Scarta eventuali valori non numerici ("N/D", "N/A", "NULL", ecc.) sui campi telemetrici
+      Object.keys(extractedInputs).forEach(k => {
+        const v = extractedInputs[k];
+        if (v === undefined || (typeof v === 'string' && !isPreservedIdentifierKey(k) && isNumericPlaceholderString(v))) {
+          delete extractedInputs[k];
+        }
+      });
+
       const currentMachines = activeTenant.plantTopology?.macchinari || [];
 
       if (detectedNodes.unknown.length > 0) {
@@ -439,11 +455,35 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         });
       }
 
+      const syncedMachines = currentMachines.map(m => {
+        const bucket =
+          extractedByMachine[m.id] ||
+          Object.values(extractedByMachine).find(
+            b => b.machineInstanceId?.toLowerCase() === m.id.toLowerCase() || (m.encyclopediaId && b.encyclopediaId === m.encyclopediaId)
+          );
+        if (!bucket || !bucket.metrics) return m;
+        const cleanMetrics: Record<string, any> = {};
+        for (const [mk, mv] of Object.entries(bucket.metrics)) {
+          if (mv === undefined || (typeof mv === 'string' && !isPreservedIdentifierKey(mk) && isNumericPlaceholderString(mv))) {
+            continue;
+          }
+          cleanMetrics[mk] = mv;
+        }
+        if (Object.keys(cleanMetrics).length === 0) return m;
+        return {
+          ...m,
+          telemetria: {
+            ...(m.telemetria || {}),
+            ...cleanMetrics
+          }
+        };
+      });
+
       const updatedTenant: FactoryTenant = {
         ...activeTenant,
         plantTopology: {
           ...activeTenant.plantTopology,
-          macchinari: [...currentMachines, ...newCustomMachines],
+          macchinari: [...syncedMachines, ...newCustomMachines],
           lastSyncTimestamp: new Date().toISOString()
         } as any
       };
@@ -464,6 +504,12 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         ...previousCustomInputs,
         ...extractedInputs
       };
+      Object.keys(mergedInputs).forEach(k => {
+        const v = mergedInputs[k];
+        if (v === undefined || (typeof v === 'string' && !isPreservedIdentifierKey(k) && isNumericPlaceholderString(v))) {
+          delete mergedInputs[k];
+        }
+      });
 
       localStorage.setItem(`joker_custom_telemetry_${activeTenant.id}`, JSON.stringify(mergedInputs));
 
@@ -482,12 +528,19 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
       const mergedMachineOverrides: Record<string, any> = { ...previousMachineOverrides };
       for (const [mKey, bucket] of Object.entries(extractedByMachine)) {
         const prevEntry = mergedMachineOverrides[mKey] || {};
+        const cleanBucketMetrics: Record<string, any> = {};
+        for (const [mk, mv] of Object.entries(bucket.metrics || {})) {
+          if (mv === undefined || (typeof mv === 'string' && !isPreservedIdentifierKey(mk) && isNumericPlaceholderString(mv))) {
+            continue;
+          }
+          cleanBucketMetrics[mk] = mv;
+        }
         mergedMachineOverrides[mKey] = {
           ...prevEntry,
           ...bucket,
           metrics: {
             ...(prevEntry.metrics || {}),
-            ...(bucket.metrics || {}),
+            ...cleanBucketMetrics,
           },
           updatedAtIso: new Date().toISOString(),
         };
@@ -593,13 +646,41 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
         window.dispatchEvent(new CustomEvent('csv-telemetry-updated', { detail: { tenantId: activeTenant.id } }));
       } catch {}
 
+      let createdMachineAlertsCount = 0;
+      try {
+        const csvAlertCandidates =
+          Object.keys(extractedByMachine).length > 0
+            ? extractMachineAlertsFromBuckets(extractedByMachine, updatedTenant, 'CSV_MANUALE')
+            : extractMachineAlertsFromBuckets(
+                {
+                  CSV_IMPIANTO: {
+                    machineInstanceId: selectedMachineObj?.id || 'CSV_IMPIANTO',
+                    machineName: selectedMachineObj?.nome || `Import CSV (${file.name})`,
+                    templateCode:
+                      detectedUniversalTemplate || selectedMachineObj?.templateCsv || 'TPL_04_FINE_LINEA',
+                    metrics: extractedInputs,
+                  },
+                },
+                updatedTenant,
+                'CSV_MANUALE'
+              );
+        if (csvAlertCandidates.length > 0) {
+          upsertMachineAlerts(activeTenant.id, csvAlertCandidates);
+          createdMachineAlertsCount = csvAlertCandidates.length;
+        }
+      } catch {}
+
       const unknownMsg =
         newCustomMachines.length > 0
           ? ` (${newCustomMachines.length} nuovi nodi ausiliari censiti con successo)`
           : '';
+      const alertMsg =
+        createdMachineAlertsCount > 0
+          ? ` — Rilevati ${createdMachineAlertsCount} allarmi su singoli macchinari (visibili in Notifiche).`
+          : '';
 
       setUploadSuccess(
-        `Telemetria CSV caricata con successo! ${Object.keys(extractedInputs).length} parametri importati da questo file (${Object.keys(mergedInputs).length} totali attivi) per "${activeTenant.nome}"${unknownMsg}.`
+        `Telemetria CSV caricata con successo! ${Object.keys(extractedInputs).length} parametri importati da questo file (${Object.keys(mergedInputs).length} totali attivi) per "${activeTenant.nome}"${unknownMsg}.${alertMsg}`
       );
 
       setTimeout(() => {
@@ -1273,10 +1354,14 @@ export const PlantCsvUploadModal: React.FC<Props> = ({
                                     className="w-full min-w-[230px] px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 text-[11px] font-mono focus:border-cyan-500 focus:outline-none cursor-pointer"
                                   >
                                     <option value="">-- Ignora colonna (non usare nei calcoli) --</option>
-                                    {CANONICAL_CSV_TARGETS.map((target) => (
-                                      <option key={target.key} value={target.key}>
-                                        {target.label} [{target.unit}] ({target.calcs})
-                                      </option>
+                                    {Array.from(new Set(CANONICAL_CSV_TARGETS.map(t => t.group || 'Altri Parametri'))).map(groupName => (
+                                      <optgroup key={groupName} label={groupName}>
+                                        {CANONICAL_CSV_TARGETS.filter(t => (t.group || 'Altri Parametri') === groupName).map((target) => (
+                                          <option key={target.key} value={target.key}>
+                                            {target.label} [{target.unit}] ({target.calcs})
+                                          </option>
+                                        ))}
+                                      </optgroup>
                                     ))}
                                   </select>
                                   <div className="text-[10px] font-sans text-slate-400">{col.note}</div>

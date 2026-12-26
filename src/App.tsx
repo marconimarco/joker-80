@@ -23,6 +23,11 @@ import {
   syncPlantOverrideToSql,
   syncUserProfileToSql,
 } from './services/cloudSqlSyncService';
+import {
+  countActiveMachineAlerts,
+  extractMachineAlertsFromDaemonPacket,
+  upsertMachineAlerts,
+} from './services/machineAlertStore';
 import { LayoutGrid, Bell, Sliders } from 'lucide-react';
 
 export default function App() {
@@ -39,6 +44,9 @@ export default function App() {
   });
 
   const [activeView, setActiveView] = useState<'catalog' | 'notifications' | 'admin'>('catalog');
+  const [machineAlertsCount, setMachineAlertsCount] = useState<number>(() =>
+    countActiveMachineAlerts(activeTenant.id)
+  );
   const [isPreAccessGranted, setIsPreAccessGranted] = useState<boolean>(() => {
     try {
       return (
@@ -250,14 +258,28 @@ export default function App() {
               );
             } catch {}
           }
-          if (d?.plantLatestMachineOverrides && Object.keys(d.plantLatestMachineOverrides).length > 0) {
+          const machOv =
+            d?.plantLatestMachineOverrides && Object.keys(d.plantLatestMachineOverrides).length > 0
+              ? d.plantLatestMachineOverrides
+              : null;
+          if (machOv) {
             try {
               localStorage.setItem(
                 `joker_machine_telemetry_${activeTenant.id}`,
-                JSON.stringify(d.plantLatestMachineOverrides)
+                JSON.stringify(machOv)
               );
             } catch {}
           }
+          try {
+            const incoming = extractMachineAlertsFromDaemonPacket(
+              d?.plantLatestPacket,
+              activeTenant,
+              machOv
+            );
+            if (incoming.length > 0) {
+              upsertMachineAlerts(activeTenant.id, incoming);
+            }
+          } catch {}
           await PlantTelemetryHistoryService.syncFromServer().catch(() => {});
           if (d?.plantLatestPacket?.packetType === 'ALERT_5S' || forceScan) {
             void runAutoTelemetryScan(activeTenant, 'DAEMON_PYTHON_MTLS');
@@ -275,13 +297,23 @@ export default function App() {
       }
     };
 
+    const handleMachineAlertsUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail?.tenantId || detail.tenantId === activeTenant.id) {
+        setMachineAlertsCount(countActiveMachineAlerts(activeTenant.id));
+      }
+    };
+
+    setMachineAlertsCount(countActiveMachineAlerts(activeTenant.id));
     window.addEventListener('telemetry-alert-received', handleAlertEvent);
+    window.addEventListener('machine-alerts-updated', handleMachineAlertsUpdated);
     const interval = setInterval(() => {
       void checkLiveAlerts(false);
     }, 5000);
 
     return () => {
       window.removeEventListener('telemetry-alert-received', handleAlertEvent);
+      window.removeEventListener('machine-alerts-updated', handleMachineAlertsUpdated);
       clearInterval(interval);
     };
   }, [currentUser, activeTenant, runAutoTelemetryScan]);
@@ -470,6 +502,8 @@ export default function App() {
         activeView={activeView}
         onChangeView={setActiveView}
         anomaliesCount={scanSummary && scanSummary.stabilimentoId === activeTenant.id ? scanSummary.anomalieTrovate : 0}
+        machineAlertsCount={machineAlertsCount}
+        calcAnomaliesCount={scanSummary && scanSummary.stabilimentoId === activeTenant.id ? scanSummary.anomalieTrovate : 0}
         isScanning={isScanning}
         onOpenCompanyPlantSelector={() => setIsCompanyPlantSelectorOpen(true)}
       />
@@ -607,9 +641,9 @@ export default function App() {
         >
           <div className="relative">
             <Bell className={`w-4 h-4 mb-0.5 ${isScanning ? 'animate-spin text-amber-400' : ''}`} />
-            {(scanSummary?.anomalieTrovate || 0) > 0 && (
-              <span className="absolute -top-1 -right-2 px-1 py-0.2 rounded-full text-[8px] font-bold bg-rose-500 text-white animate-pulse">
-                {scanSummary?.anomalieTrovate}
+            {(machineAlertsCount > 0 || (scanSummary?.anomalieTrovate || 0) > 0) && (
+              <span className={`absolute -top-1 -right-2.5 px-1 py-0.2 rounded-full text-[8px] font-bold text-white animate-pulse ${machineAlertsCount > 0 ? 'bg-rose-500' : 'bg-amber-500'}`}>
+                {machineAlertsCount + (scanSummary?.anomalieTrovate || 0)}
               </span>
             )}
           </div>

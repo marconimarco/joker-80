@@ -2349,11 +2349,16 @@ async function startServer() {
         } catch {}
       }
 
+      const rawMachineAlerts = Array.isArray(req.body?.machineAlerts)
+        ? req.body.machineAlerts.slice(0, 250)
+        : undefined;
+
       const result = await runWeeklyClosureForPlant({
         stabilimentoId: plantMeta.id,
         stabilimentoNome: req.body?.stabilimentoNome || plantMeta.nome,
         azienda: req.body?.azienda || plantMeta.azienda,
         recipients,
+        machineAlerts: rawMachineAlerts,
         onAnnualHistoryCompacted: compactAnnualHistoryAfterWeeklyEmail,
       });
 

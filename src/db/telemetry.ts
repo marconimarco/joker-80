@@ -625,6 +625,15 @@ export interface WeeklyPlantAggregation {
     alarmHits: number;
     universalSummary?: Record<string, { avg: number; max: number }>;
   }>;
+  machineAlarmBreakdown?: Array<{
+    machineInstanceId: string;
+    nome: string;
+    templateCode?: string;
+    totalAlerts5sOrStops: number;
+    plcErrorCodes: string[];
+    mostCriticalParam: string;
+    source: string;
+  }>;
   latestMacchinari: Record<string, any>;
 }
 
@@ -687,6 +696,7 @@ export async function aggregateWeeklyPlantDataSql(
       criticalEventsTotal: 0,
       warningEventsTotal: 0,
       machineryStats: [],
+      machineAlarmBreakdown: [],
       latestMacchinari: {},
     };
   }
@@ -711,6 +721,8 @@ export async function aggregateWeeklyPlantDataSql(
       rpms: number[];
       socs: number[];
       alarms: number;
+      plcCodes: Set<string>;
+      criticalParams: Map<string, number>;
       universalNums: Map<string, number[]>;
     }
   >();
@@ -737,10 +749,26 @@ export async function aggregateWeeklyPlantDataSql(
       rpms: [] as number[],
       socs: [] as number[],
       alarms: 0,
+      plcCodes: new Set<string>(),
+      criticalParams: new Map<string, number>(),
       universalNums: new Map<string, number[]>(),
     };
     macMap.set(mKey, created);
     return created;
+  };
+
+  const recordCriticalParam = (entry: { criticalParams: Map<string, number> }, label: string) => {
+    const clean = String(label || '').trim();
+    if (!clean) return;
+    entry.criticalParams.set(clean, (entry.criticalParams.get(clean) || 0) + 1);
+  };
+
+  const isFaultStateStr = (s: unknown) =>
+    /FAULT|ALARM|ALLARM|ERROR|ERRORE|STOP|BLOCCO|EMERGENZA|CRITICAL/i.test(String(s || ''));
+
+  const isRealPlcCode = (c: unknown) => {
+    const up = String(c ?? '').trim().toUpperCase();
+    return Boolean(up && !['OK', '0', 'NONE', 'NULL', 'N/A', 'N/D', '-', '--'].includes(up));
   };
 
   for (const row of rows) {
@@ -754,11 +782,52 @@ export async function aggregateWeeklyPlantDataSql(
         templateCode: mv.templateCode ? String(mv.templateCode) : undefined,
         machineInstanceId: mv.machineInstanceId ? String(mv.machineInstanceId) : undefined,
       });
-      if (typeof mv.vibrazioneG === 'number') entry.vibs.push(mv.vibrazioneG);
-      if (typeof mv.temperaturaC === 'number') entry.temps.push(mv.temperaturaC);
+      if (typeof mv.vibrazioneG === 'number') {
+        entry.vibs.push(mv.vibrazioneG);
+        if (mv.vibrazioneG > 0.5) recordCriticalParam(entry, `vibrazione_cuscinetti_g (${mv.vibrazioneG}g)`);
+      }
+      if (typeof mv.temperaturaC === 'number') {
+        entry.temps.push(mv.temperaturaC);
+        if (mv.temperaturaC > 65) recordCriticalParam(entry, `temperatura_inverter_c (${mv.temperaturaC}°C)`);
+      }
       if (typeof mv.velocitaRpm === 'number') entry.rpms.push(mv.velocitaRpm);
-      if (typeof mv.batteriaSoC === 'number') entry.socs.push(mv.batteriaSoC);
-      if (String(mv.stato || '').toUpperCase().includes('ALLARM')) entry.alarms += 1;
+      if (typeof mv.batteriaSoC === 'number') {
+        entry.socs.push(mv.batteriaSoC);
+        if (mv.batteriaSoC < 25) recordCriticalParam(entry, `livello_batteria_soc_pct (${mv.batteriaSoC}%)`);
+      }
+      if (isFaultStateStr(mv.stato)) {
+        entry.alarms += 1;
+        recordCriticalParam(entry, `stato_plc (${mv.stato})`);
+      }
+      if (isRealPlcCode(mv.alarmCode || mv.alarm_code)) {
+        entry.plcCodes.add(String(mv.alarmCode || mv.alarm_code).trim());
+      }
+    }
+
+    // Extract selective 5s daemon alertedParams per machine
+    const alertedObj =
+      row.alertedParamsJson && typeof row.alertedParamsJson === 'object'
+        ? (row.alertedParamsJson as Record<string, any>)
+        : null;
+    if (alertedObj) {
+      for (const [paramKey, rawDet] of Object.entries(alertedObj)) {
+        const det = rawDet && typeof rawDet === 'object' ? (rawDet as Record<string, any>) : {};
+        const mId = String(
+          det.machine_instance_id || det.machineId || row.machineInstanceId || 'IMPIANTO_GLOBALE'
+        );
+        const entry = ensureMacEntry(mId, {
+          nome: String(det.machine_name || det.nome || mId),
+          encyclopediaId: row.encyclopediaId || undefined,
+          templateCode: row.templateCode || undefined,
+          machineInstanceId: mId,
+        });
+        entry.alarms += 1;
+        const valStr = det.value ?? det.valore ?? '';
+        recordCriticalParam(entry, valStr !== '' ? `${paramKey} (${valStr})` : paramKey);
+        if (isRealPlcCode(det.alarm_code || det.code)) {
+          entry.plcCodes.add(String(det.alarm_code || det.code).trim());
+        }
+      }
     }
 
     const uMetrics =
@@ -786,17 +855,37 @@ export async function aggregateWeeklyPlantDataSql(
               const arr = entry.universalNums.get(metricKey) || [];
               arr.push(rawVal);
               entry.universalNums.set(metricKey, arr);
-              if (metricKey.includes('vibraz')) entry.vibs.push(rawVal);
-              else if (metricKey.includes('temp')) entry.temps.push(rawVal);
-              else if (metricKey.includes('rpm')) entry.rpms.push(rawVal);
-              else if (metricKey.includes('soc')) entry.socs.push(rawVal);
+              if (metricKey.includes('vibraz')) {
+                entry.vibs.push(rawVal);
+                if (rawVal > 0.5) recordCriticalParam(entry, `${metricKey} (${rawVal}g)`);
+              } else if (metricKey.includes('temp')) {
+                entry.temps.push(rawVal);
+                if (rawVal > 65) recordCriticalParam(entry, `${metricKey} (${rawVal}°C)`);
+              } else if (metricKey.includes('rpm')) {
+                entry.rpms.push(rawVal);
+              } else if (metricKey.includes('soc')) {
+                entry.socs.push(rawVal);
+                if (rawVal < 25) recordCriticalParam(entry, `${metricKey} (${rawVal}%)`);
+              } else if (metricKey.includes('scan_time') && rawVal > 20) {
+                recordCriticalParam(entry, `scan_time_ms (${rawVal}ms)`);
+              } else if (metricKey.includes('corrente_inverter') && rawVal > 48) {
+                recordCriticalParam(entry, `corrente_inverter_a (${rawVal}A)`);
+              } else if (metricKey.includes('pressione_aria') && rawVal > 8.5) {
+                recordCriticalParam(entry, `pressione_aria_bar (${rawVal} bar)`);
+              } else if (metricKey.includes('pressione_vuoto') && rawVal > -0.65 && rawVal < 0) {
+                recordCriticalParam(entry, `pressione_vuoto_bar (${rawVal} bar)`);
+              }
             }
           }
-          if (
-            String(bucket.operationalState || '').toUpperCase().includes('FAULT') ||
-            String(bucket.operationalState || '').toUpperCase().includes('ALLARM')
-          ) {
+          if (isFaultStateStr(bucket.operationalState || bucket.operational_state)) {
             entry.alarms += 1;
+            recordCriticalParam(
+              entry,
+              `operational_state (${bucket.operationalState || bucket.operational_state})`
+            );
+          }
+          if (isRealPlcCode(bucket.alarmCode || bucket.alarm_code)) {
+            entry.plcCodes.add(String(bucket.alarmCode || bucket.alarm_code).trim());
           }
         }
       } else if (row.machineInstanceId || row.encyclopediaId || row.templateCode) {
@@ -851,6 +940,21 @@ export async function aggregateWeeklyPlantDataSql(
     };
   });
 
+  const machineAlarmBreakdown = Array.from(macMap.entries())
+    .map(([machineKey, item]) => {
+      const sortedParams = Array.from(item.criticalParams.entries()).sort((a, b) => b[1] - a[1]);
+      return {
+        machineInstanceId: item.machineInstanceId || machineKey,
+        nome: item.nome,
+        templateCode: item.templateCode,
+        totalAlerts5sOrStops: item.alarms,
+        plcErrorCodes: Array.from(item.plcCodes).slice(0, 8),
+        mostCriticalParam: sortedParams[0]?.[0] || (item.vibs.length && Math.max(...item.vibs) > 0.5 ? `vibrazione (${Math.max(...item.vibs).toFixed(2)}g)` : 'Nessuna soglia superata'),
+        source: 'DEMONE_5S',
+      };
+    })
+    .sort((a, b) => b.totalAlerts5sOrStops - a.totalAlerts5sOrStops);
+
   return {
     stabilimentoId: cleanPlant,
     stabilimentoNome,
@@ -881,6 +985,7 @@ export async function aggregateWeeklyPlantDataSql(
     criticalEventsTotal: rows.reduce((s, r) => s + (r.criticiCount || 0), 0),
     warningEventsTotal: rows.reduce((s, r) => s + (r.attenzioneCount || 0), 0),
     machineryStats,
+    machineAlarmBreakdown,
     latestMacchinari: (last?.macchinariJson && typeof last.macchinariJson === 'object' ? last.macchinariJson : first?.macchinariJson) || {},
   };
 }

@@ -163,6 +163,39 @@ export function evaluateCalculationStatus(
     };
   }
 
+  // Active per-machine PLC/threshold alerts linked to this calculation
+  const rawMachineAlerts = Array.isArray(res.machine_alerts_attivi)
+    ? res.machine_alerts_attivi
+    : Array.isArray(inputs.machine_alerts)
+      ? inputs.machine_alerts
+      : [];
+  const activeMachineAlerts = rawMachineAlerts.filter(
+    (a: any) => a && a.stato_gestione !== 'RISOLTO'
+  );
+  const topCriticalMachineAlert = activeMachineAlerts.find(
+    (a: any) => String(a.severity || '').toUpperCase() === 'CRITICAL'
+  );
+  const topMachineAlert = topCriticalMachineAlert || activeMachineAlerts[0];
+
+  if (topCriticalMachineAlert) {
+    const code = String(topCriticalMachineAlert.alarm_code || topCriticalMachineAlert.operational_state || 'PLC_ALARM');
+    const machId = String(topCriticalMachineAlert.machine_instance_id || 'NODO');
+    return {
+      livelloAllarme: 'CRITICO',
+      titolo: `Allarme Macchinario ${machId} (${code})`,
+      dettaglio:
+        res.motivo_allarme ||
+        `${topCriticalMachineAlert.machine_name || machId}: ${topCriticalMachineAlert.parametro_anomalo} = ${topCriticalMachineAlert.valore_rilevato} (${topCriticalMachineAlert.soglia_superata}).`,
+      parametro: String(topCriticalMachineAlert.parametro_anomalo || 'alarm_code'),
+      valore: String(topCriticalMachineAlert.valore_rilevato ?? code),
+      azione: String(
+        topCriticalMachineAlert.azione_suggerita ||
+          res.azione_correttiva_suggerita ||
+          `Verificare immediatamente il nodo ${machId} (codice ${code}).`
+      ),
+    };
+  }
+
   const textBag = [
     res.indice_rischio_blocco,
     res.livello_rischio,
@@ -943,7 +976,7 @@ export function evaluateCalculationStatus(
         return {
           livelloAllarme: 'CRITICO',
           titolo: 'Sbilanciamento Critico End-to-End Impianto',
-          dettaglio: `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
+          dettaglio: res.motivo_allarme || `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
           parametro: oee < INDUSTRIAL_THRESHOLDS.CROSSFLOW_OEE_CRIT_PCT ? 'oee_impianto_pct' : (buf >= INDUSTRIAL_THRESHOLDS.CROSSFLOW_BUFFER_CRIT ? 'saturazione_buffer' : 'scarti_pct'),
           valore: `OEE ${oee}%`,
           azione: res.azione_correttiva_suggerita || 'Ribilanciare cadenza linee a monte verso magazzini e baie di spedizione.'
@@ -958,7 +991,7 @@ export function evaluateCalculationStatus(
         return {
           livelloAllarme: 'ATTENZIONE',
           titolo: 'Deriva OEE o Saturazione Buffer Inter-Reparto',
-          dettaglio: `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
+          dettaglio: res.motivo_allarme || `OEE ${oee}% | Scarti ${scarti}% | Buffer ${Math.round(buf * 100)}%.`,
           parametro: 'oee_impianto_pct',
           valore: `OEE ${oee}%`,
           azione: res.azione_correttiva_suggerita || 'Ottimizzare flussi tra produzione OEM, AS/RS e spedizioni.'
@@ -988,6 +1021,21 @@ export function evaluateCalculationStatus(
       parametro: String(res.metrica_principale_etichetta || 'Stato'),
       valore: String(res.metrica_principale_valore || 'ATTENZIONE'),
       azione: String(res.azione_correttiva_suggerita || 'Monitorare andamento sul turno.')
+    };
+  }
+
+  if (topMachineAlert) {
+    const code = String(topMachineAlert.alarm_code || topMachineAlert.operational_state || 'WARN');
+    const machId = String(topMachineAlert.machine_instance_id || 'NODO');
+    return {
+      livelloAllarme: 'ATTENZIONE',
+      titolo: `Allerta Macchinario ${machId} (${code})`,
+      dettaglio:
+        res.motivo_allarme ||
+        `${topMachineAlert.machine_name || machId}: ${topMachineAlert.parametro_anomalo} = ${topMachineAlert.valore_rilevato} (${topMachineAlert.soglia_superata}).`,
+      parametro: String(topMachineAlert.parametro_anomalo || 'Stato Macchina'),
+      valore: String(topMachineAlert.valore_rilevato ?? code),
+      azione: String(topMachineAlert.azione_suggerita || 'Monitorare il nodo sul turno corrente.'),
     };
   }
 

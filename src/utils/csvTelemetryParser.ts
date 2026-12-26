@@ -33,59 +33,157 @@ export interface CsvTargetParameterOption {
   label: string;
   unit: string;
   calcs: string;
+  group?: string;
 }
 
+const GRP_BASE = 'Base · Parametri Principali (#1–#27)';
+const GRP_TPL_01 = 'TPL_01 · Robotica Industriale — Fanuc, ABB, KUKA, Yaskawa, UR, Comau, Schneider, Boston Dynamics';
+const GRP_TPL_02 = 'TPL_02 · Veicoli Mobili LGV/AGV/AMR — Elettric80, Omron, ABB, KUKA, Jungheinrich, Daifuku';
+const GRP_TPL_03 = 'TPL_03 · Intralogistica AS/RS, Trasloelevatori & Baie — Elettric80, Dematic, Swisslog, AutoStore';
+const GRP_TPL_04 = 'TPL_04 · Fine Linea, Fasciatori Bema & Etichettatrici — Elettric80, Robopac, Krones, Sidel, Tetra Pak, IMA';
+const GRP_TPL_05 = 'TPL_05 · Smart Track & Motori Lineari — Beckhoff XTS/XPlanar, B&R ACOPOStrak, Rockwell iTRAK';
+const GRP_TPL_06 = 'TPL_06 · Macchine OEM di Processo — Siemens SINUMERIK, SACMI, Bühler, Coesia, Marchesini';
+const GRP_TPL_07 = 'TPL_07 · Controllo Qualità & Visione — Cognex, Keyence, Teledyne DALSA, SICK';
+const GRP_TPL_08 = 'TPL_08 · Fluidi, Pompe & Pneumatica — GEA, Festo, Bürkert, Parker, SMC, Samson';
+const GRP_TPL_09 = 'TPL_09 · Strumentazione di Campo & Analizzatori — Endress+Hauser, VEGA, KROHNE, Yokogawa, WIKA';
+const GRP_TPL_10 = 'TPL_10 · Controllo SW, PLC/DCS, Drive & Microgrid — Siemens, Rockwell, Schneider, Beckhoff, Pilz';
+
 export const CANONICAL_CSV_TARGETS: CsvTargetParameterOption[] = [
-  { key: 'camion_attesa', label: 'Camion in attesa piazzale', unit: 'unità', calcs: 'Calcoli #1, #13' },
-  { key: 'minuti_ritardo', label: 'Ritardo arrivo camion / baie', unit: 'min', calcs: 'Calcoli #1, #2' },
-  { key: 'ritardo_stimato_minuti', label: 'Ritardo stimato banchina', unit: 'min', calcs: 'Calcolo #2' },
-  { key: 'baie_libere', label: 'Baie di carico libere', unit: 'baie', calcs: 'Calcolo #2' },
-  { key: 'baie_totali', label: 'Baie totali da coprire', unit: 'baie', calcs: 'Calcolo #3' },
-  { key: 'ore_lavoro_disponibili', label: 'Ore lavoro turno disponibili', unit: 'ore', calcs: 'Calcolo #3' },
-  { key: 'saturazione_wms', label: 'Saturazione magazzino WMS', unit: '%', calcs: 'Calcoli #1, #6' },
-  { key: 'umidita_rilevata', label: 'Umidità materiali / cartone', unit: '%', calcs: 'Calcolo #4' },
-  { key: 'spessore_interfalda_mm', label: 'Spessore interfalda', unit: 'mm', calcs: 'Calcolo #4' },
-  { key: 'sscc_code', label: 'Codice SSCC pallet (GS1)', unit: 'testo', calcs: 'Calcoli #5, #21' },
-  { key: 'qualita_stampa_iso', label: 'Grado qualità stampa ISO', unit: 'CLASSE', calcs: 'Calcoli #5, #21' },
-  { key: 'celle_libere_3d', label: 'Celle 3D libere SmartStore', unit: 'celle', calcs: 'Calcolo #6' },
-  { key: 'peso_bilancia_kg', label: 'Peso bilancia pallet', unit: 'kg', calcs: 'Calcoli #6, #10' },
-  { key: 'sagoma_fuori_asse', label: 'Sagoma pallet fuori asse', unit: 'sì/no', calcs: 'Calcolo #6' },
-  { key: 'pressione_pattini_bar', label: 'Pressione pattini scaffalatura', unit: 'bar', calcs: 'Calcolo #7' },
-  { key: 'micro_inclinazione', label: 'Micro-inclinazione montanti', unit: '°', calcs: 'Calcolo #7' },
-  { key: 'carico_pattini_integri', label: 'Integrità pattini di carico', unit: 'sì/no', calcs: 'Calcolo #7' },
-  { key: 'saturazione_buffer', label: 'Saturazione buffer piazzale (0-1)', unit: 'indice', calcs: 'Calcolo #13' },
-  { key: 'rpm_tavola_bema', label: 'Velocità tavola Bema', unit: 'RPM', calcs: 'Calcolo #14' },
-  { key: 'vibrazione_cuscinetti_g', label: 'Vibrazione / Accelerazione cuscinetti Bema', unit: 'g', calcs: 'Calcolo #14' },
-  { key: 'tensione_newton', label: 'Tensione film fasciatore Bema', unit: 'N', calcs: 'Calcolo #15' },
-  { key: 'pre_stiro_pct', label: 'Pre-stiro applicato', unit: '%', calcs: 'Calcoli #14, #15' },
-  { key: 'velocita_svolgimento', label: 'Velocità svolgimento film', unit: 'm/s', calcs: 'Calcolo #15' },
-  { key: 'navette_attive', label: 'Navette LGV/AGV in missione', unit: 'unità', calcs: 'Calcolo #16' },
-  { key: 'nodi_critici', label: 'Nodi critici congestione LGV', unit: 'nodi', calcs: 'Calcolo #16' },
-  { key: 'soc_medio_flotta_pct', label: 'Carica media batterie flotta (SoC)', unit: '%', calcs: 'Calcolo #17' },
-  { key: 'temperatura_batterie_c', label: 'Temperatura batterie LGV/AGV', unit: '°C', calcs: 'Calcolo #17' },
-  { key: 'pressione_vuoto_bar', label: 'Pressione vuoto ventose robot', unit: 'bar', calcs: 'Calcolo #18' },
-  { key: 'coppia_motori_nm', label: 'Coppia motori giunti robot', unit: 'Nm', calcs: 'Calcolo #18' },
-  { key: 'potenza_erogata_totale_kw', label: 'Potenza erogata ricarica microgrid', unit: 'kW', calcs: 'Calcolo #19' },
-  { key: 'throughput_pallet_ora', label: 'Throughput pallet ispezionati', unit: 'plt/h', calcs: 'Calcolo #20' },
-  { key: 'umidita_legno_pct', label: 'Umidità legno pallet (Woodpecker)', unit: '%', calcs: 'Calcolo #20' },
-  { key: 'forza_deformazione_pattini_n', label: 'Forza deformazione pattini legno', unit: 'N', calcs: 'Calcolo #20' },
-  { key: 'contrasto_ottico_pct', label: 'Contrasto ottico etichetta', unit: '%', calcs: 'Calcolo #21' },
-  { key: 'temp_testina_termica_c', label: 'Temperatura testina termica Raptor', unit: '°C', calcs: 'Calcolo #21' },
-  { key: 'errore_inseguimento_um', label: 'Errore inseguimento mover Smart Track', unit: 'µm', calcs: 'Calcolo #22' },
-  { key: 'temp_statore_c', label: 'Temperatura statore Smart Track', unit: '°C', calcs: 'Calcolo #22' },
-  { key: 'gap_levitazione_mm', label: 'Gap levitazione magnetica mover', unit: 'mm', calcs: 'Calcolo #22' },
-  { key: 'scostamento_contorno_um', label: 'Scostamento contorno / lavorazione OEM', unit: 'µm', calcs: 'Calcolo #23' },
-  { key: 'scarti_pct', label: 'Percentuale scarti processo / impianto', unit: '%', calcs: 'Calcoli #23, #27' },
-  { key: 'pressione_linea_bar', label: 'Pressione linea fluidi / aria', unit: 'bar', calcs: 'Calcolo #24' },
-  { key: 'perdita_aria_nl_min', label: 'Perdita aria compressa', unit: 'Nl/min', calcs: 'Calcolo #24' },
-  { key: 'vibrazione_pompa_g', label: 'Vibrazione gruppo pompa', unit: 'g', calcs: 'Calcolo #24' },
-  { key: 'portata_massica_kg_h', label: 'Portata massica Coriolis', unit: 'kg/h', calcs: 'Calcolo #25' },
-  { key: 'livello_serbatoio_pct', label: 'Livello serbatoio radar', unit: '%', calcs: 'Calcolo #25' },
-  { key: 'ph_valore', label: 'Valore pH linea / processo', unit: 'pH', calcs: 'Calcolo #25' },
-  { key: 'scan_time_ms', label: 'Tempo ciclo scansione PLC', unit: 'ms', calcs: 'Calcolo #26' },
-  { key: 'cpu_load_pct', label: 'Carico CPU controllore PLC/IPC', unit: '%', calcs: 'Calcolo #26' },
-  { key: 'errori_bus', label: 'Errori frame fieldbus OT', unit: 'errori', calcs: 'Calcolo #26' },
-  { key: 'oee_impianto_pct', label: 'OEE globale stabilimento', unit: '%', calcs: 'Calcolo #27' }
+  // 50 voci base originali (preservate invariate)
+  { key: 'camion_attesa', label: 'Camion in attesa piazzale', unit: 'unità', calcs: 'Calcoli #1, #13', group: GRP_BASE },
+  { key: 'minuti_ritardo', label: 'Ritardo arrivo camion / baie', unit: 'min', calcs: 'Calcoli #1, #2', group: GRP_BASE },
+  { key: 'ritardo_stimato_minuti', label: 'Ritardo stimato banchina', unit: 'min', calcs: 'Calcolo #2', group: GRP_BASE },
+  { key: 'baie_libere', label: 'Baie di carico libere', unit: 'baie', calcs: 'Calcolo #2', group: GRP_BASE },
+  { key: 'baie_totali', label: 'Baie totali da coprire', unit: 'baie', calcs: 'Calcolo #3', group: GRP_BASE },
+  { key: 'ore_lavoro_disponibili', label: 'Ore lavoro turno disponibili', unit: 'ore', calcs: 'Calcolo #3', group: GRP_BASE },
+  { key: 'saturazione_wms', label: 'Saturazione magazzino WMS', unit: '%', calcs: 'Calcoli #1, #6', group: GRP_BASE },
+  { key: 'umidita_rilevata', label: 'Umidità materiali / cartone', unit: '%', calcs: 'Calcolo #4', group: GRP_BASE },
+  { key: 'spessore_interfalda_mm', label: 'Spessore interfalda', unit: 'mm', calcs: 'Calcolo #4', group: GRP_BASE },
+  { key: 'sscc_code', label: 'Codice SSCC pallet (GS1)', unit: 'testo', calcs: 'Calcoli #5, #21', group: GRP_BASE },
+  { key: 'qualita_stampa_iso', label: 'Grado qualità stampa ISO', unit: 'CLASSE', calcs: 'Calcoli #5, #21', group: GRP_BASE },
+  { key: 'celle_libere_3d', label: 'Celle 3D libere SmartStore', unit: 'celle', calcs: 'Calcolo #6', group: GRP_BASE },
+  { key: 'peso_bilancia_kg', label: 'Peso bilancia pallet', unit: 'kg', calcs: 'Calcoli #6, #10', group: GRP_BASE },
+  { key: 'sagoma_fuori_asse', label: 'Sagoma pallet fuori asse', unit: 'sì/no', calcs: 'Calcolo #6', group: GRP_BASE },
+  { key: 'pressione_pattini_bar', label: 'Pressione pattini scaffalatura', unit: 'bar', calcs: 'Calcolo #7', group: GRP_BASE },
+  { key: 'micro_inclinazione', label: 'Micro-inclinazione montanti', unit: '°', calcs: 'Calcolo #7', group: GRP_BASE },
+  { key: 'carico_pattini_integri', label: 'Integrità pattini di carico', unit: 'sì/no', calcs: 'Calcolo #7', group: GRP_BASE },
+  { key: 'saturazione_buffer', label: 'Saturazione buffer piazzale (0-1)', unit: 'indice', calcs: 'Calcolo #13', group: GRP_BASE },
+  { key: 'rpm_tavola_bema', label: 'Velocità tavola Bema', unit: 'RPM', calcs: 'Calcolo #14', group: GRP_BASE },
+  { key: 'vibrazione_cuscinetti_g', label: 'Vibrazione / Accelerazione cuscinetti Bema', unit: 'g', calcs: 'Calcolo #14', group: GRP_BASE },
+  { key: 'tensione_newton', label: 'Tensione film fasciatore Bema', unit: 'N', calcs: 'Calcolo #15', group: GRP_BASE },
+  { key: 'pre_stiro_pct', label: 'Pre-stiro applicato', unit: '%', calcs: 'Calcoli #14, #15', group: GRP_BASE },
+  { key: 'velocita_svolgimento', label: 'Velocità svolgimento film', unit: 'm/s', calcs: 'Calcolo #15', group: GRP_BASE },
+  { key: 'navette_attive', label: 'Navette LGV/AGV in missione', unit: 'unità', calcs: 'Calcolo #16', group: GRP_BASE },
+  { key: 'nodi_critici', label: 'Nodi critici congestione LGV', unit: 'nodi', calcs: 'Calcolo #16', group: GRP_BASE },
+  { key: 'soc_medio_flotta_pct', label: 'Carica media batterie flotta (SoC)', unit: '%', calcs: 'Calcolo #17', group: GRP_BASE },
+  { key: 'temperatura_batterie_c', label: 'Temperatura batterie LGV/AGV', unit: '°C', calcs: 'Calcolo #17', group: GRP_BASE },
+  { key: 'pressione_vuoto_bar', label: 'Pressione vuoto ventose robot', unit: 'bar', calcs: 'Calcolo #18', group: GRP_BASE },
+  { key: 'coppia_motori_nm', label: 'Coppia motori giunti robot', unit: 'Nm', calcs: 'Calcolo #18', group: GRP_BASE },
+  { key: 'potenza_erogata_totale_kw', label: 'Potenza erogata ricarica microgrid', unit: 'kW', calcs: 'Calcolo #19', group: GRP_BASE },
+  { key: 'throughput_pallet_ora', label: 'Throughput pallet ispezionati', unit: 'plt/h', calcs: 'Calcolo #20', group: GRP_BASE },
+  { key: 'umidita_legno_pct', label: 'Umidità legno pallet (Woodpecker)', unit: '%', calcs: 'Calcolo #20', group: GRP_BASE },
+  { key: 'forza_deformazione_pattini_n', label: 'Forza deformazione pattini legno', unit: 'N', calcs: 'Calcolo #20', group: GRP_BASE },
+  { key: 'contrasto_ottico_pct', label: 'Contrasto ottico etichetta', unit: '%', calcs: 'Calcolo #21', group: GRP_BASE },
+  { key: 'temp_testina_termica_c', label: 'Temperatura testina termica Raptor', unit: '°C', calcs: 'Calcolo #21', group: GRP_BASE },
+  { key: 'errore_inseguimento_um', label: 'Errore inseguimento mover Smart Track', unit: 'µm', calcs: 'Calcolo #22', group: GRP_BASE },
+  { key: 'temp_statore_c', label: 'Temperatura statore Smart Track', unit: '°C', calcs: 'Calcolo #22', group: GRP_BASE },
+  { key: 'gap_levitazione_mm', label: 'Gap levitazione magnetica mover', unit: 'mm', calcs: 'Calcolo #22', group: GRP_BASE },
+  { key: 'scostamento_contorno_um', label: 'Scostamento contorno / lavorazione OEM', unit: 'µm', calcs: 'Calcolo #23', group: GRP_BASE },
+  { key: 'scarti_pct', label: 'Percentuale scarti processo / impianto', unit: '%', calcs: 'Calcoli #23, #27', group: GRP_BASE },
+  { key: 'pressione_linea_bar', label: 'Pressione linea fluidi / aria', unit: 'bar', calcs: 'Calcolo #24', group: GRP_BASE },
+  { key: 'perdita_aria_nl_min', label: 'Perdita aria compressa', unit: 'Nl/min', calcs: 'Calcolo #24', group: GRP_BASE },
+  { key: 'vibrazione_pompa_g', label: 'Vibrazione gruppo pompa', unit: 'g', calcs: 'Calcolo #24', group: GRP_BASE },
+  { key: 'portata_massica_kg_h', label: 'Portata massica Coriolis', unit: 'kg/h', calcs: 'Calcolo #25', group: GRP_BASE },
+  { key: 'livello_serbatoio_pct', label: 'Livello serbatoio radar', unit: '%', calcs: 'Calcolo #25', group: GRP_BASE },
+  { key: 'ph_valore', label: 'Valore pH linea / processo', unit: 'pH', calcs: 'Calcolo #25', group: GRP_BASE },
+  { key: 'scan_time_ms', label: 'Tempo ciclo scansione PLC', unit: 'ms', calcs: 'Calcolo #26', group: GRP_BASE },
+  { key: 'cpu_load_pct', label: 'Carico CPU controllore PLC/IPC', unit: '%', calcs: 'Calcolo #26', group: GRP_BASE },
+  { key: 'errori_bus', label: 'Errori frame fieldbus OT', unit: 'errori', calcs: 'Calcolo #26', group: GRP_BASE },
+  { key: 'oee_impianto_pct', label: 'OEE globale stabilimento', unit: '%', calcs: 'Calcolo #27', group: GRP_BASE },
+
+  // TPL_01 · Robotica Industriale
+  { key: 'temp_giunti_c', label: 'Temperatura Giunti / Motori Robot', unit: '°C', calcs: '#18', group: GRP_TPL_01 },
+  { key: 'corrente_assi_a', label: 'Corrente Assi / Joint Robot', unit: 'A', calcs: '#18', group: GRP_TPL_01 },
+  { key: 'forza_pinze_n', label: 'Forza Serraggio Pinza / Gripper', unit: 'N', calcs: '#18', group: GRP_TPL_01 },
+  { key: 'tempo_ciclo_strato_ms', label: 'Tempo Ciclo Strato / Pick', unit: 'ms', calcs: '#18', group: GRP_TPL_01 },
+  { key: 'payload_kg', label: 'Carico Utile / Payload', unit: 'kg', calcs: 'TPL_01', group: GRP_TPL_01 },
+  { key: 'ripetibilita_mm', label: 'Ripetibilità Posa Robot', unit: 'mm', calcs: 'TPL_01', group: GRP_TPL_01 },
+  { key: 'oee_locale_pct', label: 'OEE Locale Isola Robot', unit: '%', calcs: 'TPL_01', group: GRP_TPL_01 },
+  { key: 'pezzi_prodotti', label: 'Contatore Pezzi / Cicli Prodotti', unit: 'pz', calcs: 'TPL_01', group: GRP_TPL_01 },
+  { key: 'coppia_picco_nm', label: 'Coppia di Picco Asse', unit: 'Nm', calcs: 'TPL_01', group: GRP_TPL_01 },
+
+  // TPL_02 · Veicoli Mobili LGV/AGV/AMR
+  { key: 'velocita_ms', label: 'Velocità Veicolo AGV/LGV', unit: 'm/s', calcs: '#16', group: GRP_TPL_02 },
+  { key: 'carico_kg', label: 'Peso Carico a Bordo LGV', unit: 'kg', calcs: 'TPL_02', group: GRP_TPL_02 },
+  { key: 'corrente_carica_a', label: 'Corrente Carica / Scarica Batteria', unit: 'A', calcs: '#17', group: GRP_TPL_02 },
+  { key: 'navigazione_slam_pct', label: 'Affidabilità Navigazione Laser/SLAM', unit: '%', calcs: '#16', group: GRP_TPL_02 },
+  { key: 'ostacolo_rilevato_mm', label: 'Distanza Ostacolo LiDAR', unit: 'mm', calcs: '#16', group: GRP_TPL_02 },
+  { key: 'missioni_ora', label: 'Produttività Missioni Orarie', unit: 'miss/h', calcs: 'TPL_02', group: GRP_TPL_02 },
+  { key: 'statoSaluteSoH', label: 'Stato di Salute Batteria SoH', unit: '%', calcs: 'DeepData', group: GRP_TPL_02 },
+  { key: 'livelloSupercondensatoriShuttlePct', label: 'Livello Supercondensatori Shuttle', unit: '%', calcs: '#19', group: GRP_TPL_02 },
+
+  // TPL_03 · Intralogistica AS/RS, Trasloelevatori & Baie
+  { key: 'velocita_traslazione_ms', label: 'Velocità Traslazione Trasloelevatore', unit: 'm/s', calcs: '#6', group: GRP_TPL_03 },
+  { key: 'id_pallet', label: 'Codice Identificativo Pallet', unit: 'testo', calcs: '#6', group: GRP_TPL_03 },
+  { key: 'classe_rotazione', label: 'Classe Rotazione ABC Pallet', unit: 'testo', calcs: '#6', group: GRP_TPL_03 },
+  { key: 'vettore_pressione_bar', label: 'Vettore Pressione Scaffali', unit: 'bar', calcs: '#7', group: GRP_TPL_03 },
+  { key: 'camion_in_piazzale', label: 'Camion Presenti in Piazzale', unit: 'unità', calcs: '#12', group: GRP_TPL_03 },
+  { key: 'pallet_pronti_linea', label: 'Pallet Pronti Fine Linea', unit: 'unità', calcs: '#12', group: GRP_TPL_03 },
+  { key: 'volume_cassone_m3', label: 'Volume Cassone Camion', unit: 'm³', calcs: '#10', group: GRP_TPL_03 },
+  { key: 'peso_totale_kg', label: 'Peso Totale Carico Spedizione', unit: 'kg', calcs: '#10', group: GRP_TPL_03 },
+
+  // TPL_04 · Fine Linea, Fasciatori Bema & Etichettatrici
+  { key: 'temperatura_inverter_c', label: 'Temperatura Inverter / Azionamento', unit: '°C', calcs: 'TPL_04 / Soglia 65°C', group: GRP_TPL_04 },
+  { key: 'spessore_film_micron', label: 'Spessore Film Estensibile', unit: 'µm', calcs: '#15', group: GRP_TPL_04 },
+  { key: 'forza_serraggio_carico_n', label: 'Forza Serraggio Carico Bema', unit: 'N', calcs: '#15', group: GRP_TPL_04 },
+  { key: 'temp_barra_saldante_c', label: 'Temperatura Barra Saldante Film', unit: '°C', calcs: '#15', group: GRP_TPL_04 },
+  { key: 'rapporto_prestiro_pct', label: 'Rapporto Pre-Stiro Effettivo', unit: '%', calcs: '#14', group: GRP_TPL_04 },
+  { key: 'vibrazioni_assi_g', label: 'Vibrazioni Triassiali Assi', unit: 'g', calcs: '#14', group: GRP_TPL_04 },
+  { key: 'percentualeFilmResiduoBobinaPct', label: 'Residuo Bobina Film', unit: '%', calcs: 'DeepData', group: GRP_TPL_04 },
+  { key: 'grado_qualita_stampa_iso', label: 'Grado Qualità Stampa Barcode ISO', unit: 'CLASSE', calcs: '#21', group: GRP_TPL_04 },
+
+  // TPL_05 · Smart Track & Motori Lineari
+  { key: 'mover_attivi', label: 'Numero Mover Attivi su Track', unit: 'unità', calcs: '#22', group: GRP_TPL_05 },
+  { key: 'velocita_mover_ms', label: 'Velocità Lineare Mover', unit: 'm/s', calcs: '#22', group: GRP_TPL_05 },
+  { key: 'accelerazione_mover_ms2', label: 'Accelerazione Mover', unit: 'm/s²', calcs: '#22', group: GRP_TPL_05 },
+  { key: 'corrente_bus_dc_a', label: 'Corrente Bus DC Track', unit: 'A', calcs: 'TPL_05', group: GRP_TPL_05 },
+  { key: 'cadenza_pezzi_ora', label: 'Cadenza Linea / Pezzi Ora', unit: 'pz/h', calcs: '#27', group: GRP_TPL_05 },
+
+  // TPL_06 · Macchine OEM di Processo
+  { key: 'mandrino_rpm', label: 'Velocità Rotazione Mandrino', unit: 'RPM', calcs: '#23', group: GRP_TPL_06 },
+  { key: 'pressione_pressa_bar', label: 'Pressione Pressa / Stampaggio', unit: 'bar', calcs: '#23', group: GRP_TPL_06 },
+  { key: 'temperatura_processo_c', label: 'Temperatura Processo / Forno / Estrusore', unit: '°C', calcs: '#23 / #25', group: GRP_TPL_06 },
+  { key: 'tonnellate_ora', label: 'Portata Produttiva Molino/Estrusore', unit: 't/h', calcs: 'TPL_06', group: GRP_TPL_06 },
+  { key: 'id_lotto_materiale', label: 'ID Lotto Materiale / Ricetta', unit: 'testo', calcs: '#5', group: GRP_TPL_06 },
+  { key: 'codice_fornitore', label: 'Codice Fornitore Materia Prima', unit: 'testo', calcs: '#5', group: GRP_TPL_06 },
+
+  // TPL_07 · Controllo Qualità & Visione
+  { key: 'percentuale_conformita_pct', label: 'Percentuale Conformità Qualità', unit: '%', calcs: '#4', group: GRP_TPL_07 },
+  { key: 'difetti_rilevati_count', label: 'Contatore Difetti / Scarti Ottici', unit: 'pz', calcs: 'TPL_07', group: GRP_TPL_07 },
+  { key: 'tempo_elaborazione_ms', label: 'Tempo Elaborazione Visione', unit: 'ms', calcs: 'TPL_07', group: GRP_TPL_07 },
+  { key: 'spessore_micro', label: 'Spessore Micrometrico Materiale', unit: 'µm', calcs: '#4', group: GRP_TPL_07 },
+  { key: 'forza_deformazione_n', label: 'Forza Deformazione Materiale', unit: 'N', calcs: '#4', group: GRP_TPL_07 },
+
+  // TPL_08 · Fluidi, Pompe & Pneumatica
+  { key: 'portata_fluido_l_h', label: 'Portata Fluido Circuito', unit: 'l/h', calcs: '#24', group: GRP_TPL_08 },
+  { key: 'apertura_valvola_pct', label: 'Percentuale Apertura Valvola', unit: '%', calcs: '#24', group: GRP_TPL_08 },
+  { key: 'temperatura_fluido_c', label: 'Temperatura Fluido di Processo', unit: '°C', calcs: '#24', group: GRP_TPL_08 },
+  { key: 'pressione_omog_bar', label: 'Pressione Omogeneizzatore', unit: 'bar', calcs: 'TPL_08', group: GRP_TPL_08 },
+  { key: 'pressione_aria_bar', label: 'Pressione Aria Compressa Impianto', unit: 'bar', calcs: 'Soglia 8.5 bar', group: GRP_TPL_08 },
+
+  // TPL_09 · Strumentazione di Campo & Analizzatori
+  { key: 'pressione_processo_bar', label: 'Pressione Processo Strumentazione', unit: 'bar', calcs: '#25', group: GRP_TPL_09 },
+  { key: 'conducibilita_ms_cm', label: 'Conducibilità Elettrica Fluido', unit: 'mS/cm', calcs: '#25', group: GRP_TPL_09 },
+  { key: 'peso_cella_kg', label: 'Peso Cella di Carico / Bilancia', unit: 'kg', calcs: 'TPL_09', group: GRP_TPL_09 },
+
+  // TPL_10 · Controllo SW, PLC/DCS, Drive & Microgrid
+  { key: 'corrente_inverter_a', label: 'Corrente Inverter / Motore', unit: 'A', calcs: 'TPL_10 / Soglia 48A', group: GRP_TPL_10 },
+  { key: 'temp_quadro_o_igbt_c', label: 'Temperatura Quadro Elettrico / IGBT', unit: '°C', calcs: '#26', group: GRP_TPL_10 },
+  { key: 'nodi_bus_attivi', label: 'Nodi Fieldbus PROFINET/EtherCAT Attivi', unit: 'nodi', calcs: '#26', group: GRP_TPL_10 },
+  { key: 'frequenza_hz', label: 'Frequenza Rete / Azionamento', unit: 'Hz', calcs: 'TPL_10', group: GRP_TPL_10 },
+  { key: 'livello_supercondensatori_pct', label: 'Carica Supercondensatori Microgrid', unit: '%', calcs: '#19', group: GRP_TPL_10 },
+  { key: 'temp_piastre_c', label: 'Temperatura Piastre Ricarica Induttiva', unit: '°C', calcs: '#19', group: GRP_TPL_10 },
+  { key: 'stazioni_attive', label: 'Stazioni Fast-Charge Attive', unit: 'unità', calcs: '#19', group: GRP_TPL_10 }
 ];
 
 export type ColumnMatchConfidence = 'exact' | 'inferred' | 'manual' | 'metadata' | 'unmapped';
@@ -166,8 +264,6 @@ const METADATA_COLUMN_HINTS = new Set<string>([
   'operatore',
   'note',
   'vibrazioni_rms_mms',
-  'frequenza_hz',
-  'corrente_inverter_a',
   'pressione_bar',
   // OEM native headers (WinCC, FactoryTalk, VDA 5050, PackML, FANUC, ABB/KUKA, UR, Cognex)
   'msgnr',
@@ -206,6 +302,22 @@ const METADATA_COLUMN_HINTS = new Set<string>([
   'status',
   'class',
   'state',
+  'machine_state',
+  'packml_state',
+  'stato',
+  'stato_macchina',
+  'alarm',
+  'error_code',
+  'fault_code',
+  'first_out_fault',
+  'codice_allarme',
+  'machine_id',
+  'device_id',
+  'asset_id',
+  'equipment_id',
+  'tag_macchina',
+  'plc_id',
+  'unit_name',
   'text1',
   'actual_q_0',
   'actual_q_1',
@@ -445,14 +557,20 @@ export function inferColumnMapping(
   if ((lc.includes('film') || lc.includes('wrap')) && (lc.includes('thick') || lc.includes('spess') || lc.includes('mic'))) {
     return { target: 'spessore_film_micron', confidence: 'inferred', note: 'Riconosciuto automaticamente come spessore film in µm (#15)' };
   }
-  if (lc.includes('soc') || lc.includes('battery_pct') || lc.includes('batteria') || lc.includes('charge')) {
-    return { target: 'soc_medio_flotta_pct', confidence: 'inferred', note: 'Riconosciuto automaticamente come carica batteria AGV (#17)' };
+  if (lc === 'livello_batteria_soc_pct' || lc === 'batteria_soc_pct') {
+    return { target: 'soc_medio_flotta_pct', confidence: 'inferred', note: 'Carica batteria LGV/AGV (%) (#17) — distinta da temperatura_batteria_c' };
   }
-  if (lc.includes('temp') && (lc.includes('batt') || nodeRoleHint === 'LGV')) {
+  if (lc === 'temperatura_batteria_c' || lc === 'temp_batteria_c' || lc === 'cell_temp_max') {
+    return { target: 'temperatura_batterie_c', confidence: 'inferred', note: 'Temperatura batterie LGV/AGV (°C) (#17) — distinta da livello_batteria_soc_pct' };
+  }
+  if (lc.includes('temp') && (lc.includes('batt') || lc.includes('cell') || nodeRoleHint === 'LGV')) {
     return { target: 'temperatura_batterie_c', confidence: 'inferred', note: 'Riconosciuto come temperatura batterie LGV (#17)' };
   }
   if (lc.includes('temp') && (lc.includes('head') || lc.includes('testin') || nodeRoleHint === 'RAPTOR')) {
     return { target: 'temp_testina_termica_c', confidence: 'inferred', note: 'Riconosciuto come temperatura testina Raptor (#21)' };
+  }
+  if (lc.includes('soc') || lc.includes('battery_pct') || lc.includes('charge') || (lc.includes('batteria') && !lc.includes('temp'))) {
+    return { target: 'soc_medio_flotta_pct', confidence: 'inferred', note: 'Riconosciuto automaticamente come carica batteria AGV (#17)' };
   }
   if (lc.includes('sscc') || lc.includes('barcode') || lc.includes('etichetta_gs1')) {
     return { target: 'sscc_code', confidence: 'inferred', note: 'Riconosciuto come codice SSCC pallet (#5, #21)' };
@@ -725,10 +843,27 @@ export function parsePlantCsvContent(
       c === 'cameraid' ||
       c === 'robotid' ||
       c === 'controllername' ||
+      c === 'machine_id' ||
+      c === 'device_id' ||
+      c === 'asset_id' ||
+      c === 'equipment_id' ||
+      c === 'tag_macchina' ||
+      c === 'plc_id' ||
+      c === 'unit_name' ||
       c === 'machineid' ||
       c === 'tag_strumento'
   );
-  const instColIdx = headerLower.findIndex(c => c === 'machine_instance_id');
+  const instColIdx = headerLower.findIndex(
+    c =>
+      c === 'machine_instance_id' ||
+      c === 'machine_id' ||
+      c === 'device_id' ||
+      c === 'asset_id' ||
+      c === 'equipment_id' ||
+      c === 'tag_macchina' ||
+      c === 'plc_id' ||
+      c === 'unit_name'
+  );
   const encColIdx = headerLower.findIndex(c => c === 'encyclopedia_id');
   const tplColIdx = headerLower.findIndex(c => c === 'template_code' || c === 'csv_template');
   const stateColIdx = headerLower.findIndex(
@@ -736,6 +871,12 @@ export function parsePlantCsvContent(
       c === 'operational_state' ||
       c === 'stato_operativo' ||
       c === 'packmlstate' ||
+      c === 'packml_state' ||
+      c === 'machine_state' ||
+      c === 'stato_macchina' ||
+      c === 'stato' ||
+      c === 'status' ||
+      c === 'state' ||
       c === 'opstate' ||
       c === 'robot_mode'
   );
@@ -744,6 +885,11 @@ export function parsePlantCsvContent(
       c === 'alarm_code' ||
       c === 'evento_o_allarme' ||
       c === 'alarmcode' ||
+      c === 'alarm' ||
+      c === 'error_code' ||
+      c === 'fault_code' ||
+      c === 'first_out_fault' ||
+      c === 'codice_allarme' ||
       c === 'msgnr' ||
       c === 'errortype' ||
       c === 'eventcode' ||
@@ -986,6 +1132,24 @@ export function parsePlantCsvContent(
           lcCol === 'robotid' ||
           lcCol === 'controllername' ||
           lcCol === 'machineid' ||
+          lcCol === 'machine_id' ||
+          lcCol === 'device_id' ||
+          lcCol === 'asset_id' ||
+          lcCol === 'equipment_id' ||
+          lcCol === 'tag_macchina' ||
+          lcCol === 'plc_id' ||
+          lcCol === 'unit_name' ||
+          lcCol === 'status' ||
+          lcCol === 'state' ||
+          lcCol === 'machine_state' ||
+          lcCol === 'packml_state' ||
+          lcCol === 'stato' ||
+          lcCol === 'stato_macchina' ||
+          lcCol === 'alarm' ||
+          lcCol === 'error_code' ||
+          lcCol === 'fault_code' ||
+          lcCol === 'first_out_fault' ||
+          lcCol === 'codice_allarme' ||
           lcCol === 'tag_strumento' ||
           lcCol === 'msgnr';
 
@@ -1028,17 +1192,20 @@ export function parsePlantCsvContent(
           presetAlias !== 'alarm_description'
             ? presetAlias
             : undefined;
-        const mappedTarget = validPresetAlias || colToTargetMap.get(colName) || tplProjection[lcCol];
+        const manualOverride = columnOverrides[colName];
+        const mappedTarget = (manualOverride ? colToTargetMap.get(colName) : undefined) || validPresetAlias || colToTargetMap.get(colName) || tplProjection[lcCol];
         const keyToWrite = mappedTarget || colName;
         const parsed = parseFlexibleInput(normalizeDecimalIfNeeded(rawVal), keyToWrite);
         if (parsed !== undefined) {
-          if (!isUniversalHeader) {
+          if (!isUniversalHeader || manualOverride) {
             machineBucket.metrics[colName] = parsed;
             if (mappedTarget && mappedTarget !== colName) {
               machineBucket.metrics[mappedTarget] = parsed;
             }
           }
-          extractedInputs[colName] = parsed;
+          if (!isUniversalHeader || manualOverride) {
+            extractedInputs[colName] = parsed;
+          }
           if (mappedTarget && mappedTarget !== colName) {
             extractedInputs[mappedTarget] = parsed;
           }
